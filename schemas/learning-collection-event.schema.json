@@ -1,0 +1,88 @@
+{
+  "additionalProperties": false,
+  "description": "Immutable, platform-identified Learning collection event.",
+  "properties": {
+    "schema_version": {
+      "const": "v0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "team_id": {
+      "pattern": "^team_[a-z0-9][a-z0-9_-]{1,63}$",
+      "title": "Team Id",
+      "type": "string"
+    },
+    "project_id": {
+      "pattern": "^project_[a-z0-9][a-z0-9_-]{2,63}$",
+      "title": "Project Id",
+      "type": "string"
+    },
+    "repository_id": {
+      "pattern": "^repository_[a-z0-9][a-z0-9_-]{2,63}$",
+      "title": "Repository Id",
+      "type": "string"
+    },
+    "task_id": {
+      "pattern": "^task_[a-z0-9][a-z0-9_-]{2,63}$",
+      "title": "Task Id",
+      "type": "string"
+    },
+    "run_id": {
+      "pattern": "^run_[a-z0-9][a-z0-9_-]{2,63}$",
+      "title": "Run Id",
+      "type": "string"
+    },
+    "role": {
+      "enum": [
+        "coder",
+        "qa",
+        "reviewer"
+      ],
+      "title": "Role",
+      "type": "string"
+    },
+    "artifact_id": {
+      "pattern": "^art_[a-z0-9][a-z0-9_-]{2,63}$",
+      "title": "Artifact Id",
+      "type": "string"
+    },
+    "artifact_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Artifact Sha256",
+      "type": "string"
+    },
+    "source_revision": {
+      "pattern": "^(?:[a-f0-9]{40}|[a-f0-9]{64})$",
+      "title": "Source Revision",
+      "type": "string"
+    },
+    "observation_id": {
+      "maxLength": 256,
+      "minLength": 1,
+      "pattern": "^\\S(?:.*\\S)?$",
+      "title": "Observation Id",
+      "type": "string"
+    },
+    "event_id": {
+      "pattern": "^learning_event_[a-f0-9]{64}$",
+      "title": "Event Id",
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema_version",
+    "team_id",
+    "project_id",
+    "repository_id",
+    "task_id",
+    "run_id",
+    "role",
+    "artifact_id",
+    "artifact_sha256",
+    "source_revision",
+    "observation_id",
+    "event_id"
+  ],
+  "title": "LearningCollectionEvent",
+  "type": "object"
+}
