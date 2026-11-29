@@ -379,7 +379,9 @@ class IsolatedMysqlResource:
                     self.container_id = description.Id
                     self.configuration_sha256 = digest(description.model_dump(mode="json"))
                     self._record("CREATED")
-                self.command("rm", "-f", self.container_id)
+                # -v: the MySQL image declares a data VOLUME; without it every
+                # verification leaked one anonymous volume until Docker's disk filled.
+                self.command("rm", "-f", "-v", self.container_id)
             self._record("CLEANED")
         except MysqlResourceUnavailable:
             self._record("CLEANUP_FAILED")

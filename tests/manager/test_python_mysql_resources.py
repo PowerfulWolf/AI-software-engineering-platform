@@ -125,7 +125,7 @@ def test_lost_create_response_is_recovered_by_exact_name_before_removal(tmp_path
     resource.inspect = Mock(return_value=DockerDescription.model_validate(value))
     resource.close()
     assert [r.phase for r in records] == ["CREATED", "CLEANED"]
-    assert resource.command.call_args.args == ("rm", "-f", "c" * 64)
+    assert resource.command.call_args.args == ("rm", "-f", "-v", "c" * 64)
     assert resource.require_daemon.called
     assert not any(
         call.args[0] in {"run", "start", "exec"} for call in resource.command.call_args_list
