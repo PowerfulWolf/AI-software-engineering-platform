@@ -205,6 +205,23 @@ class LearningWorkItemStore:
         return self._records.list(FAILURES_NAMESPACE, LearningRegistrationFailure)
 
 
+def optional_learning_registrar(
+    store_root: Path, *, team_id: str, project_id: str, repository_id: str, task_id: str
+) -> LearningWorkItemRegistrar | None:
+    """Return a registrar, or None when the owning identities are not valid Learning scope.
+
+    Wiring Learning registration into a collector or store must never make that
+    collector fail to construct; without a valid scope there is nothing to register.
+    """
+    try:
+        ownership = TaskOwnership(
+            team_id=team_id, project_id=project_id, repository_id=repository_id, task_id=task_id
+        )
+    except ValueError:
+        return None
+    return LearningWorkItemRegistrar(store_root, ownership)
+
+
 class LearningWorkItemRegistrar:
     """Register one work item per observation of an accepted report; never raises."""
 

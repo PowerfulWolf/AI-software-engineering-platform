@@ -1354,10 +1354,9 @@ class ProductionProjectDeliveryBackend:
             proxy_base_url=self._config.codex_cli_proxy_base_url,
         )
         worker_guard = WorkerExecutionGuard()
-        from ai_software_engineer.learning_events import TaskOwnership
         from ai_software_engineer.learning_work_items import (
             LEARNING_COLLECTION_DIRECTORY,
-            LearningWorkItemRegistrar,
+            optional_learning_registrar,
         )
 
         accepted_artifacts = AcceptedArtifactStore(
@@ -1365,14 +1364,12 @@ class ProductionProjectDeliveryBackend:
             queue,
             dispatch.task_id,
             worker_guard,
-            learning_registrar=LearningWorkItemRegistrar(
+            learning_registrar=optional_learning_registrar(
                 facts.workspace.directory("state") / LEARNING_COLLECTION_DIRECTORY,
-                TaskOwnership(
-                    team_id=self._config.team_id,
-                    project_id=facts.workspace.manifest.project_id,
-                    repository_id=facts.workspace.repository_id,
-                    task_id=dispatch.task_id,
-                ),
+                team_id=self._config.team_id,
+                project_id=facts.workspace.manifest.project_id,
+                repository_id=facts.workspace.repository_id,
+                task_id=dispatch.task_id,
             ),
         )
         definitions = _agent_definitions(dispatch, _task_commands(facts.profile))

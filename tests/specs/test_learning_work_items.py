@@ -407,3 +407,22 @@ def test_registration_failure_does_not_block_acceptance(tmp_path: Path) -> None:
         _event(review, "obs_scope").event_id,
     }
     assert len(store.list_items()) == 3
+
+
+def test_optional_registrar_is_absent_for_invalid_scope(tmp_path: Path) -> None:
+    from ai_software_engineer.learning_work_items import optional_learning_registrar
+
+    assert (
+        optional_learning_registrar(
+            tmp_path, team_id="team", project_id="project", repository_id="repo", task_id="task"
+        )
+        is None
+    )
+    registrar = optional_learning_registrar(
+        tmp_path,
+        team_id="team_fixture",
+        project_id="project_fixture",
+        repository_id="repository_fixture",
+        task_id="task_fixture",
+    )
+    assert registrar is not None and registrar.ownership.task_id == "task_fixture"

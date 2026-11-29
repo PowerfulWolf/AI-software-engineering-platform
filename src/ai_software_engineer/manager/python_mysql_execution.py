@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import os
 import shlex
 import tempfile
@@ -225,8 +226,14 @@ def execute_python_mysql_verification(
             failure = "SERVICE_PAUSED"
         except CommandTimedOut:
             failure = "COMMAND_TIMEOUT"
-        except (CommandExecutionError, MysqlResourceUnavailable, OSError, ValueError):
+        except (CommandExecutionError, MysqlResourceUnavailable, OSError, ValueError) as error:
             failure = "COMMAND_START_FAILED"
+            # The sealed record keeps only the code; the log keeps the cause for operators.
+            logging.getLogger(__name__).warning(
+                "controlled verification could not start: %s: %s",
+                type(error).__name__,
+                str(error)[:400].replace("\n", " "),
+            )
         finally:
             private.chmod(0o700)
             try:
