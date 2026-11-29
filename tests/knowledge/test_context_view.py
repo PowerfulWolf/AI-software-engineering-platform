@@ -81,3 +81,13 @@ def test_consultation_payload_bounds_long_text_but_keeps_short_fields() -> None:
     assert len(str(view)) < 20_000
     assert view["context"]["count"] == 2  # type: ignore[index]
     assert view == bounded_consultation_payload(payload)
+
+
+def test_delivery_consultation_inputs_keep_the_pre_view_form_for_sealed_records() -> None:
+    from ai_software_engineer.knowledge.context_view import delivery_consultation_inputs
+
+    bundle = _bundle(_section("a", "alpha" * 1_000, 10))
+    current, legacy = delivery_consultation_inputs({"id": "task_view"}, bundle)
+    assert current["context"] == knowledge_context_view(bundle)
+    assert legacy["context"] == bundle.to_wire()
+    assert current["task"] == legacy["task"] == {"id": "task_view"}

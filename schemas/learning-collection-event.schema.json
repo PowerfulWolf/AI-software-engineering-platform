@@ -1,4 +1,6 @@
 {
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-software-engineer.local/schemas/learning-collection-event.schema.json",
   "additionalProperties": false,
   "description": "Immutable, platform-identified Learning collection event.",
   "properties": {

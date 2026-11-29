@@ -34,6 +34,7 @@ from ai_software_engineer.knowledge.assessment_validation import (
     assessment_rejection_reason,
 )
 from ai_software_engineer.knowledge.claim_identity import claim_identity_sha256
+from ai_software_engineer.knowledge.context_view import delivery_consultation_inputs
 from ai_software_engineer.knowledge.gaps import KnowledgeGap, KnowledgeResolution
 from ai_software_engineer.knowledge.invocation import (
     KnowledgeExecutionRecord,
@@ -387,7 +388,11 @@ def _request_payload(
     task = Task.model_validate_json(tasks[0].content)
     projection = original_input.static_qa_projection
     if projection is None:
-        payload: dict[str, object] = {"task": task.to_wire(), "context": context.to_wire()}
+        candidates = delivery_consultation_inputs(task.to_wire(), context)
+        payload: dict[str, object] = next(
+            (item for item in candidates if digest(item) == original_input.input_sha256),
+            candidates[0],
+        )
     else:
         scope = projection.scope
         if (

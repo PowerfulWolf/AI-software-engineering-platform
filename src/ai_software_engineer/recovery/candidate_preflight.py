@@ -18,6 +18,7 @@ from ai_software_engineer.domain.artifact import (
 from ai_software_engineer.domain.enums import QaReportStatus, ReviewVerdict, TeamRole
 from ai_software_engineer.git import GitWorktreeManager, WorktreeSpec
 from ai_software_engineer.knowledge.agents import KnowledgeConsultation, KnowledgeConsultationInput
+from ai_software_engineer.knowledge.context_view import delivery_consultation_inputs
 from ai_software_engineer.knowledge.models import KnowledgeSnapshot
 from ai_software_engineer.knowledge.store import KnowledgeRecordStore
 from ai_software_engineer.manager.delivery_checkpoint import ProjectDeliveryCheckpoint
@@ -188,7 +189,10 @@ def _require_unfinished_coder_consultation(
             or binding.run_id
             != "run_knowledge_" + digest((context.context_id, snapshot.snapshot_sha256))[:32]
             or receipt.input_sha256
-            != digest({"task": expected_task.to_wire(), "context": context.to_wire()})
+            not in {
+                digest(item)
+                for item in delivery_consultation_inputs(expected_task.to_wire(), context)
+            }
             or len(feedback) != 1
             or feedback[0].truncated
             or feedback[0].uri != f"artifact://{feedback_id}"

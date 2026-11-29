@@ -13,7 +13,9 @@ def test_all_sync_scripts_reproduce_the_published_schemas(tmp_path: Path) -> Non
     copytree(ROOT / "schemas", tmp_path / "schemas")
     copytree(ROOT / "scripts", tmp_path / "scripts")
     environment = {**os.environ, "PYTHONPATH": str(ROOT / "src")}
-    for script in sorted((tmp_path / "scripts").glob("sync-*.py")):
+    scripts = (tmp_path / "scripts").glob("sync-*.py")
+    generators = (tmp_path / "scripts").glob("generate-*.py")
+    for script in sorted((*scripts, *generators)):
         completed = subprocess.run(
             (sys.executable, str(script)), capture_output=True, text=True, env=environment
         )
@@ -23,4 +25,4 @@ def test_all_sync_scripts_reproduce_the_published_schemas(tmp_path: Path) -> Non
         for path in (ROOT / "schemas").glob("*.json")
         if (tmp_path / "schemas" / path.name).read_bytes() != path.read_bytes()
     )
-    assert changed == [], f"regenerate with scripts/sync-*.py: {changed}"
+    assert changed == [], f"regenerate with scripts/sync-*.py and scripts/generate-*.py: {changed}"

@@ -31,7 +31,7 @@ from ai_software_engineer.knowledge.context_reads import (
     requires_frozen_reads,
     retrieved_context_section,
 )
-from ai_software_engineer.knowledge.context_view import knowledge_context_view
+from ai_software_engineer.knowledge.context_view import delivery_consultation_inputs
 from ai_software_engineer.knowledge.gaps import (
     KnowledgeGap,
     KnowledgeResolution,
@@ -336,7 +336,7 @@ class KnowledgeRunContextBuilder:
             (
                 # A bounded view, not the full role context: the role run itself still
                 # receives everything; knowledge calls only choose queries and judge evidence.
-                {"task": task.to_wire(), "context": knowledge_context_view(base)}
+                delivery_consultation_inputs(task.to_wire(), base)[0]
                 if static_scope is None
                 else StaticQaKnowledgeProjection(
                     scope=static_scope, parent_context_manifest_id=base.context_id

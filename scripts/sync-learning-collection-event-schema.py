@@ -17,7 +17,11 @@ SCHEMA_PATH = (
 
 def render_schema() -> str:
     """Return the canonical committed schema text for LearningCollectionEvent."""
-    schema = LearningCollectionEvent.model_json_schema()
+    schema = {
+        "$schema": "https://json-schema.org/draft/2020-12/schema",
+        "$id": "https://ai-software-engineer.local/schemas/learning-collection-event.schema.json",
+        **LearningCollectionEvent.model_json_schema(),
+    }
     return json.dumps(schema, ensure_ascii=False, indent=2) + "\n"
 
 

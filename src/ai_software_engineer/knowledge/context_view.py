@@ -48,6 +48,20 @@ def knowledge_context_view(context: ContextBundle) -> dict[str, object]:
     }
 
 
+def delivery_consultation_inputs(
+    task_wire: Mapping[str, object], context: ContextBundle
+) -> tuple[dict[str, object], dict[str, object]]:
+    """Return the current and the pre-v0.1.76 Delivery consultation inputs, in that order.
+
+    Consultations sealed before the bounded view carried the full context; checks that
+    re-derive a sealed ``input_sha256`` must accept either form, and nothing else.
+    """
+    return (
+        {"task": dict(task_wire), "context": knowledge_context_view(context)},
+        {"task": dict(task_wire), "context": context.to_wire()},
+    )
+
+
 CONSULTATION_STRING_CHARS = 4_000
 CONSULTATION_TOTAL_CHARS = 60_000
 

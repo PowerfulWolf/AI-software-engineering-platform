@@ -19,6 +19,10 @@ _SERIAL_FILES = frozenset(
         "tests/test_console_service_script.py",
         # Watchdog timing assertions flake when the machine is saturated by xdist.
         "tests/agents/test_native_json_events.py",
+        # Long end-to-end recoveries that time out when xdist saturates the machine.
+        "tests/recovery/test_route_transition_public.py",
+        "tests/work_queue/test_rejected_knowledge_replacement_mysql.py",
+        "tests/manager/test_rejected_knowledge_guard.py",
         "tests/recovery/test_facts_window.py",
         "tests/manager/test_baseline_waiting_cancellation.py",
         "tests/web_console/test_fault_retirement.py",

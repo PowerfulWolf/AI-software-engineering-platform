@@ -26,6 +26,7 @@ from ai_software_engineer.knowledge.assessment_rejection import (
     derive_rejected_assessment,
 )
 from ai_software_engineer.knowledge.claim_identity import claim_identity_sha256
+from ai_software_engineer.knowledge.context_view import delivery_consultation_inputs
 from ai_software_engineer.knowledge.invocation import (
     KnowledgeInvocationIntent,
     KnowledgeInvocationOutcome,
@@ -245,10 +246,9 @@ def rejected_knowledge_evidence(
     original_task = Task.model_validate_json(
         next(section.content for section in context.sections if section.name == "task")
     )
-    if (
-        digest({"task": original_task.to_wire(), "context": context.to_wire()})
-        != observation.input_sha256
-    ):
+    if observation.input_sha256 not in {
+        digest(item) for item in delivery_consultation_inputs(original_task.to_wire(), context)
+    }:
         raise ValueError("知识拒绝原咨询输入与完整 Context 不一致")
     policy = TypeAdapter(dict[str, JsonValue]).validate_json(
         next(section.content for section in context.sections if section.name == "policy")
