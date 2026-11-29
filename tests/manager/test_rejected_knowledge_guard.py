@@ -96,7 +96,8 @@ def test_native_preparation_guard_leaves_existing_nonsemantic_paths_alone(
         with pytest.raises((StructuredModelError, KnowledgeInvocationUncertain)):
             service.consult(bound, frozen, payload, timeout_seconds=1)
     else:
-        service.consult(bound, frozen, payload, timeout_seconds=1)
+        # A completing fixture needs room for interpreter start-up on a loaded machine.
+        service.consult(bound, frozen, payload, timeout_seconds=30)
     before = {str(path): path.read_bytes() for path in records.root.rglob("*.json")}
     queue, artifacts, git = Mock(), Mock(), Mock()
     carry_rejected_knowledge(

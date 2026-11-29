@@ -457,7 +457,8 @@ class ResponsesAgentAdapter:
             )
         except AgentOutputContractError as error:
             result = error.result
-        except (ValueError, KeyError, TypeError, json.JSONDecodeError):
+        except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+            _log_invalid_output(request, error)
             result = _safe_failure(
                 request,
                 self._workspace_root,
@@ -1094,6 +1095,21 @@ def _log_output_correction(request: AgentRequest, kind: str, error: BaseExceptio
         "Run %s %s output rejected for correction: %s",
         request.run_id,
         kind,
+        _correction_text(error)[:400].replace("\n", " "),
+    )
+
+
+def _log_invalid_output(request: AgentRequest, error: BaseException) -> None:
+    """Keep an operator-visible origin for an otherwise opaque INVALID_OUTPUT failure."""
+    import logging
+    import traceback
+
+    frames = traceback.extract_tb(error.__traceback__)
+    origin = f"{Path(frames[-1].filename).name}:{frames[-1].lineno}" if frames else "unknown"
+    logging.getLogger(__name__).warning(
+        "Run %s invalid structured output at %s: %s",
+        request.run_id,
+        origin,
         _correction_text(error)[:400].replace("\n", " "),
     )
 
