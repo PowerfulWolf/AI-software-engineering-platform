@@ -31,8 +31,13 @@ from ai_software_engineer.learning import (
     LearningTarget,
     ProjectLearningStore,
 )
+from ai_software_engineer.learning_auto_collection import (
+    LearningAutoCollectionFailure,
+    LearningAutoCollectionReason,
+)
 from ai_software_engineer.learning_batch import (
     LearningBatchCursor,
+    LearningBatchErrorCode,
     LearningBatchFailure,
     LearningBatchFailureReason,
     LearningBatchOutcome,
@@ -467,6 +472,7 @@ LEARNING_BATCH_SCHEMA_NAMES = (
     "learning-batch-outcome",
     "learning-batch-failure",
     "learning-batch-cursor",
+    "learning-auto-collection-failure",
 )
 
 
@@ -526,6 +532,50 @@ def test_learning_batch_records_satisfy_canonical_schemas() -> None:
     missing = first.to_wire()
     missing.pop("after_work_item_id")
     _assert_invalid(missing, "learning-batch-cursor.schema.json")
+
+
+def test_learning_auto_collection_failure_satisfies_schema() -> None:
+    name = "learning-auto-collection-failure.schema.json"
+    schema = SCHEMAS[name]
+    assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+    assert schema["$id"] == f"https://ai-software-engineer.local/schemas/{name}"
+    Draft202012Validator.check_schema(schema)
+    batch = LearningAutoCollectionFailure(
+        repository_id="repository_test",
+        reason_code=LearningAutoCollectionReason.BATCH_ERROR,
+        batch_error_code=LearningBatchErrorCode.CURSOR_CORRUPT,
+        detail="LearningBatchError: CURSOR_CORRUPT",
+    )
+    store = LearningAutoCollectionFailure(
+        repository_id="repository_test",
+        reason_code=LearningAutoCollectionReason.STORE_ERROR,
+        detail="x" * 512,
+    )
+    _assert_valid(batch.to_wire(), name)
+    _assert_valid(store.to_wire(), name)
+    assert "batch_error_code" not in store.to_wire()
+    assert not {"created_at", "failed_at", "timestamp"} & set(batch.to_wire())
+
+    invalid: tuple[dict[str, JsonValue], ...] = (
+        {"reason_code": "SECRET_LEAK"},
+        {"batch_error_code": "UNKNOWN"},
+        {"detail": "x" * 513},
+        {"repository_id": "../escape"},
+        {"kind": "learning_batch_failure"},
+        {"schema_version": "v9"},
+        {"failed_at": "2026-11-29T00:00:00Z"},
+    )
+    for change in invalid:
+        _assert_invalid(batch.to_wire() | change, name)
+    missing = store.to_wire()
+    missing.pop("reason_code")
+    _assert_invalid(missing, name)
+    with pytest.raises(ValueError):
+        LearningAutoCollectionFailure(
+            repository_id="repository_test",
+            reason_code=LearningAutoCollectionReason.STORE_ERROR,
+            batch_error_code=LearningBatchErrorCode.BATCH_SIZE,
+        )
 
 
 def test_learning_batch_schemas_match_sync_script() -> None:

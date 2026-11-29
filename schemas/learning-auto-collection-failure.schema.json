@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-software-engineer.local/schemas/learning-auto-collection-failure.schema.json",
+  "$defs": {
+    "LearningAutoCollectionReason": {
+      "description": "Stable, non-secret reason codes for one failed automatic trigger.",
+      "enum": [
+        "BATCH_ERROR",
+        "PROJECT_UNAVAILABLE",
+        "STORE_ERROR",
+        "UNEXPECTED_ERROR"
+      ],
+      "title": "LearningAutoCollectionReason",
+      "type": "string"
+    },
+    "LearningBatchErrorCode": {
+      "enum": [
+        "BATCH_SIZE",
+        "RETRY_IDS",
+        "CURSOR_CONFLICT",
+        "CURSOR_CORRUPT",
+        "WORK_ITEMS_UNREADABLE"
+      ],
+      "title": "LearningBatchErrorCode",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Immutable, redacted and bounded whole-call failure; contains no timestamp.",
+  "properties": {
+    "schema_version": {
+      "const": "v0.1",
+      "default": "v0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "const": "learning_auto_collection_failure",
+      "default": "learning_auto_collection_failure",
+      "title": "Kind",
+      "type": "string"
+    },
+    "repository_id": {
+      "pattern": "^repository_[a-z0-9][a-z0-9_-]{2,63}$",
+      "title": "Repository Id",
+      "type": "string"
+    },
+    "reason_code": {
+      "$ref": "#/$defs/LearningAutoCollectionReason"
+    },
+    "batch_error_code": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/LearningBatchErrorCode"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "detail": {
+      "default": "",
+      "maxLength": 512,
+      "title": "Detail",
+      "type": "string"
+    }
+  },
+  "required": [
+    "repository_id",
+    "reason_code"
+  ],
+  "title": "LearningAutoCollectionFailure",
+  "type": "object"
+}

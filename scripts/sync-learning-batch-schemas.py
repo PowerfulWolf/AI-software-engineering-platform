@@ -1,8 +1,9 @@
-"""Generate the L6 Learning batch record JSON Schemas from their Pydantic models.
+"""Generate the L6/L7 Learning batch record JSON Schemas from their Pydantic models.
 
 The schemas only constrain field shapes. Cross-field rules (for example that an
-outcome's ``event_id`` equals its ``work_item_id``, or that cursors form a
-contiguous hash chain) are enforced only by the Python models and store.
+outcome's ``event_id`` equals its ``work_item_id``, that cursors form a
+contiguous hash chain, or that only a BATCH_ERROR auto-collection failure carries
+a ``batch_error_code``) are enforced only by the Python models and store.
 Running this script repeatedly is idempotent: it writes only when content changes.
 ``--check`` never writes and exits 1 when any committed schema has drifted.
 """
@@ -13,6 +14,7 @@ from collections.abc import Sequence
 from pathlib import Path
 
 from ai_software_engineer.domain.model import DomainModel
+from ai_software_engineer.learning_auto_collection import LearningAutoCollectionFailure
 from ai_software_engineer.learning_batch import (
     LearningBatchCursor,
     LearningBatchFailure,
@@ -24,6 +26,7 @@ SCHEMA_MODELS: dict[str, type[DomainModel]] = {
     "learning-batch-outcome": LearningBatchOutcome,
     "learning-batch-failure": LearningBatchFailure,
     "learning-batch-cursor": LearningBatchCursor,
+    "learning-auto-collection-failure": LearningAutoCollectionFailure,
 }
 
 
