@@ -763,6 +763,7 @@ class ProductionBaselineFactCollector:
         knowledge_requirement_id: str | None = None,
         native_stop_verifier: ScopedNativeStopVerifier | None = None,
         open_team: Callable[[], TeamWorkspace] | None = None,
+        automatic_learning_collection: bool = True,
     ) -> None:
         allocation.validate_integrity()
         self.allocation, self.scope, self.requirement_id = allocation, scope, requirement_id
@@ -788,6 +789,7 @@ class ProductionBaselineFactCollector:
                 project_id=scope.project_id,
                 repository_id=scope.repository_id,
                 task_id=allocation.task_id,
+                enabled=automatic_learning_collection,
             ),
             learning_collector=(
                 None
@@ -799,6 +801,7 @@ class ProductionBaselineFactCollector:
                     project_id=scope.project_id,
                     repository_id=scope.repository_id,
                     task_id=allocation.task_id,
+                    enabled=automatic_learning_collection,
                 )
             ),
         )

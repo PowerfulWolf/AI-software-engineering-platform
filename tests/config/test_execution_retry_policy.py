@@ -90,3 +90,44 @@ def test_coder_max_steps_per_run_rejects_invalid(value: object) -> None:
         "execution_retry_policy" in error["loc"] and "coder_max_steps_per_run" in error["loc"]
         for error in nested.value.errors()
     )
+
+
+def test_automatic_learning_collection_defaults_to_enabled() -> None:
+    assert ExecutionRetryPolicy().automatic_learning_collection is True
+    config = ProductionConfig.default()
+    assert config.execution_retry_policy.automatic_learning_collection is True
+    policy = config.to_wire()["execution_retry_policy"]
+    assert isinstance(policy, dict)
+    assert policy["automatic_learning_collection"] is True
+    disabled = ExecutionRetryPolicy.model_validate({"automatic_learning_collection": False})
+    assert disabled.automatic_learning_collection is False
+    assert ExecutionRetryPolicy.model_validate(disabled.to_wire()) == disabled
+
+
+@pytest.mark.parametrize("value", [0, 1, "false", "true", 1.0, None])
+def test_automatic_learning_collection_rejects_non_bool(value: object) -> None:
+    with pytest.raises(ValidationError) as direct:
+        ExecutionRetryPolicy.model_validate({"automatic_learning_collection": value})
+    assert any("automatic_learning_collection" in error["loc"] for error in direct.value.errors())
+    payload = ProductionConfig.default().to_wire()
+    payload["execution_retry_policy"] = {"automatic_learning_collection": value}
+    with pytest.raises(ValidationError) as nested:
+        ProductionConfig.model_validate(payload)
+    assert any(
+        "execution_retry_policy" in error["loc"] and "automatic_learning_collection" in error["loc"]
+        for error in nested.value.errors()
+    )
+
+
+def test_legacy_config_without_learning_switch_reads_enabled() -> None:
+    payload = ProductionConfig.default().to_wire()
+    policy = payload["execution_retry_policy"]
+    assert isinstance(policy, dict)
+    policy.pop("automatic_learning_collection", None)
+    config = ProductionConfig.model_validate(payload)
+    assert config.execution_retry_policy.automatic_learning_collection is True
+    payload.pop("execution_retry_policy")
+    legacy = ProductionConfig.model_validate(payload)
+    assert legacy.execution_retry_policy.automatic_learning_collection is True
+    with pytest.raises(ValidationError):
+        ExecutionRetryPolicy.model_validate({"automatic_learning_collection_enabled": True})

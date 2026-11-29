@@ -273,6 +273,7 @@ def optional_learning_collector(
     project_id: str,
     repository_id: str,
     task_id: str,
+    enabled: bool = True,
 ) -> AutomaticLearningCollector | None:
     """Return a collector bound like ``optional_learning_registrar``, or None.
 
@@ -280,6 +281,8 @@ def optional_learning_collector(
     no collector. Construction performs no IO; the Project is opened lazily from
     the composition root's Team only when a trigger acquires the lock.
     """
+    if not enabled:
+        return None
     if (
         optional_learning_registrar(
             store_root,

@@ -2,7 +2,7 @@
 
 from typing import Annotated, Literal, Self, get_args
 
-from pydantic import Field, StrictInt, model_validator
+from pydantic import Field, StrictBool, StrictInt, model_validator
 
 from ai_software_engineer.domain.enums import AgentRole
 from ai_software_engineer.domain.execution_window import (
@@ -101,6 +101,10 @@ class ExecutionRetryPolicy(DomainModel):
     # Approved plan steps one Coder invocation may take on in a new plan window.
     # Narrower than the 1..100 counts: it must fit PlanExecutionWindow (1..16).
     coder_max_steps_per_run: Annotated[StrictInt, Field(ge=1, le=16)] = DEFAULT_CODER_STEPS_PER_RUN
+    # Gate for acceptance-time Learning registration and automatic batch triggers.
+    # Read only by Host composition (effective after save + restart). Explicit
+    # collect/reconcile/retry/backfill entry points never consult it.
+    automatic_learning_collection: StrictBool = True
 
     def coder_execution_window(self, seconds: int) -> PlanExecutionWindow:
         """Trusted production composition of a new plan's bounded Coder window."""
