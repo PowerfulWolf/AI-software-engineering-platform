@@ -64,6 +64,11 @@ from ai_software_engineer.git.mutation import capture_mutation_inventory
 from ai_software_engineer.git.ports import WorktreeRef, WorktreeSpec
 from ai_software_engineer.knowledge.claim_identity import claim_identity_sha256
 from ai_software_engineer.knowledge.store import KnowledgeRecordStore
+from ai_software_engineer.learning_events import TaskOwnership
+from ai_software_engineer.learning_work_items import (
+    LEARNING_COLLECTION_DIRECTORY,
+    LearningWorkItemRegistrar,
+)
 from ai_software_engineer.manager.baseline_models import (
     BaselineContinueAuthorization,
     BaselineExecutionFacts,
@@ -768,7 +773,21 @@ class ProductionBaselineFactCollector:
         self.guard = WorkerExecutionGuard()
         self.structured_project_rules = structured_project_rules
         self.capacity_artifacts = artifacts
-        self.artifacts = AcceptedArtifactStore(artifacts, queue, allocation.task_id, self.guard)
+        self.artifacts = AcceptedArtifactStore(
+            artifacts,
+            queue,
+            allocation.task_id,
+            self.guard,
+            learning_registrar=LearningWorkItemRegistrar(
+                sidecar_state / LEARNING_COLLECTION_DIRECTORY,
+                TaskOwnership(
+                    team_id=scope.team_id,
+                    project_id=scope.project_id,
+                    repository_id=scope.repository_id,
+                    task_id=allocation.task_id,
+                ),
+            ),
+        )
         self._scope_held = False
         self._idle_cursor: DictCursor | None = None
         self.purpose = purpose

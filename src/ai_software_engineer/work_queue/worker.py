@@ -6,10 +6,11 @@ import fcntl
 import os
 import stat
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from threading import Event, Lock, Thread
+from typing import TYPE_CHECKING
 
 from pymysql.cursors import DictCursor
 
@@ -68,6 +69,9 @@ from ai_software_engineer.work_queue.ports import (
     QueueCorruption,
     QueueLeaseLost,
 )
+
+if TYPE_CHECKING:
+    from ai_software_engineer.learning_work_items import LearningWorkItemRegistrar
 
 
 class WorkerLease:
@@ -372,8 +376,12 @@ class AcceptedArtifactStore:
         queue: MySqlRoleQueue,
         task_id: str,
         guard: WorkerExecutionGuard,
+        *,
+        learning_registrar: LearningWorkItemRegistrar | None = None,
     ) -> None:
         self.delegate, self.queue, self.task_id, self.guard = delegate, queue, task_id, guard
+        # Optional post-acceptance hook; None keeps acceptance exactly unchanged.
+        self.learning_registrar = learning_registrar
 
     def put(self, artifact: Artifact) -> ArtifactRef:
         if self.queue.admission(self.task_id) is None:
@@ -385,7 +393,15 @@ class AcceptedArtifactStore:
             return self.delegate.put(artifact)
         self.guard.check()
         assert self.guard.lease is not None
-        return self.guard.lease.accept(self.delegate, artifact)
+        ref = self.guard.lease.accept(self.delegate, artifact)
+        # The owner-fenced publication is committed and the return value is fixed.
+        # Learning registration is isolated: it never changes the acceptance
+        # result, its exception semantics, Task state or any verdict.
+        registrar = self.learning_registrar
+        if registrar is not None:
+            with suppress(Exception):
+                registrar.register_accepted(artifact, ref, artifact.producer.run_id)
+        return ref
 
     def _accepted(self) -> dict[str, str] | None:
         admission = self.queue.admission(self.task_id)
