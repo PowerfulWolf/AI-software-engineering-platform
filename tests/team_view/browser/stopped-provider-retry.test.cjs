@@ -29,7 +29,7 @@ async function waiting(t) {
     facts: {task: {id: task.task_id, base_ref: "c".repeat(40), branch_name: "ai/feature/original"}, task_revision: 4, work_item_id: step.work_item_id,
       stopped_provider_failure: stopped, continuation: {retry_cause: "provider_prerequisite_repaired", stopped_provider_failure_sha256: stopped.proof_sha256}}};
   h.state.operations.push(operation("SUCCEEDED", {operation_id: "operation_prepare", intent: {...bound, action: "PROPOSE_EXECUTION_BASELINE", purpose: "stopped_provider_retry", input_mode: "preserve_draft"},
-    result: {checkpoint_sha256: request.checkpoint_sha256, execution_baseline_plan: plan}}));
+    result: {project_id: request.project_id, delivery_id: request.id, checkpoint_sha256: request.checkpoint_sha256, execution_baseline_plan: plan}}));
   await h.tick(); await h.page.evaluate(() => showDetail("request", "request_fixture"));
   return {...h, request, task, step, plan};
 }

@@ -42,7 +42,7 @@ test("rejected completed Coder output exposes its preserved-work plan and revoke
       expected_checkpoint_sha256: request.checkpoint_sha256, work_item_id: step.work_item_id,
       expected_disposition_sha256: step.wait_disposition_sha256, expected_task_intent_sha256: facts.task_intent_sha256,
       expected_source_revision: facts.source_revision, expected_checkpoint_sequence: 8},
-    result: {checkpoint_sha256: request.checkpoint_sha256, engineering_wait_investigation: proof}});
+    result: {project_id: request.project_id, delivery_id: request.id, checkpoint_sha256: request.checkpoint_sha256, engineering_wait_investigation: proof}});
   h.state.operations.push(inspection);
   let writes = 0;
   h.page.on("request", req => {if (req.method() !== "GET") writes++;});
@@ -115,7 +115,7 @@ test("engineering wait investigation and decision use exact proof without hiding
     inspected_at: "2026-10-05T01:10:00Z", missing: ["STOP_UNRECORDED"], permitted_resolutions: [],
     next_action: "缺少可信停止记录，继续等待工程核验。"};
   Object.assign(h.state.operations[0], {status: "SUCCEEDED", result: {
-    checkpoint_sha256: request.checkpoint_sha256, engineering_wait_investigation: proof,
+    project_id: request.project_id, delivery_id: request.id, checkpoint_sha256: request.checkpoint_sha256, engineering_wait_investigation: proof,
   }});
   await h.tick();
   assert.equal(await panel.evaluate(node => node === window.engineeringWaitPanel), true, "the visible intervention panel survives polling");
@@ -137,7 +137,7 @@ test("engineering wait investigation and decision use exact proof without hiding
   assert.equal(submitted[1].action, "RESOLVE_DELIVERY_WAIT");
   assert.equal(submitted[1].proof_sha256, "f".repeat(64));
   assert.equal(Object.hasOwn(submitted[1], "process_stopped"), false);
-  Object.assign(h.state.operations[1], {status: "SUCCEEDED", result: {engineering_wait_resolution: {
+  Object.assign(h.state.operations[1], {status: "SUCCEEDED", result: {project_id: request.project_id, delivery_id: request.id, engineering_wait_resolution: {
     kind: "delivery_wait_resolution", resolution_kind: "RETRY_FROM_CHECKPOINT", proof_sha256: proof.proof_sha256,
     authorization_source: "engineering_operator_decision", operator_principal: {operator_id: "operator:fixture"},
   }}});
@@ -147,7 +147,11 @@ test("engineering wait investigation and decision use exact proof without hiding
   assert.equal(await panel.getByRole("button", {name: "继续原交付", exact: true}).count(), 0);
   assert.match(await detail.innerText(), /操作记录（完整历史）/);
   await detail.locator('.request-history-fold[data-key^="operation-history:"] > summary').click();
-  assert.match(await detail.innerText(), /operator:fixture/);
+  // Opening the history hydrates full operation records asynchronously.
+  // Legacy (non-summary) history: assert the recorded decision is in the opened fold.
+  const decided = detail.locator(".request-history-fold .execution-history-entry", {hasText: "operator:fixture"});
+  await decided.waitFor({state: "attached", timeout: 5000});
+  assert.match(await decided.textContent(), /实际处理者 · operator:fixture/);
 });
 
 test("product users ask the platform to handle an interruption and see honest maintenance guidance", async t => {
@@ -206,7 +210,7 @@ test("product users ask the platform to handle an interruption and see honest ma
     user_action: "请将处理报告交给平台维护者，无需自行确认执行记录。",
     recheck_when: "平台维护者修复原执行记录后再检查。"};
   Object.assign(h.state.operations[0], {status: "SUCCEEDED", result: {
-    checkpoint_sha256: request.checkpoint_sha256, engineering_wait_handling: handling,
+    project_id: request.project_id, delivery_id: request.id, checkpoint_sha256: request.checkpoint_sha256, engineering_wait_handling: handling,
   }});
   await h.tick();
   if (await h.page.locator("#notification").isVisible()) await h.close();
@@ -400,7 +404,7 @@ test("original branch baseline update has a separate exact engineering plan and 
     facts: {task: {id: facts.task_id, branch_name: "ai/feature/original"},
       task_revision: 4, work_item_id: facts.work_item_id}};
   Object.assign(h.state.operations[0], {status: "SUCCEEDED", result: {
-    checkpoint_sha256: request.checkpoint_sha256, execution_baseline_plan: plan,
+    project_id: request.project_id, delivery_id: request.id, checkpoint_sha256: request.checkpoint_sha256, execution_baseline_plan: plan,
   }});
   await h.tick();
   assert.equal(await baseline.evaluate(node => node.tagName === "SECTION" && node.classList.contains("engineering-baseline-pending")), true,

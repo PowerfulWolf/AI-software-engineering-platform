@@ -810,6 +810,8 @@ uv build --offline
 
 - 并行执行使用 pytest-xdist 与 pytest-timeout（已在 dev 依赖组中）。会真实收发信号、启停服务进程或依赖
   墙钟窗口的测试文件在 `tests/conftest.py` 的 `_SERIAL_FILES` 中标记为 `serial`，只在串行阶段运行。
+  单个就要几分钟的真实端到端恢复测试在 `_SLOW_FILES` 中标记为 `slow`，日常不跑；发布前用
+  `ASE_TESTS_SLOW=1 ./scripts/run-tests.sh` 一并验证。
 - MySQL 集成测试（`-m mysql`）需设置 `ASE_TEST_MYSQL_DSN`，并且必须指向名称为 `test_*`、`*_test` 或
   `*_tests` 的专用测试数据库。pytest 会在任何 MySQL fixture 执行前拒绝生产库名称，并在每个 `mysql`
   用例前后清理 Task/事件、调度、验证预留和工作队列事实。并行时每个 worker 自动使用独立的

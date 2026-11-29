@@ -30,11 +30,25 @@ _SERIAL_FILES = frozenset(
 )
 
 
+# Real end-to-end recovery flows that take minutes per test. They stay out of everyday
+# runs and are exercised before releases (``ASE_TESTS_SLOW=1 scripts/run-tests.sh``).
+_SLOW_FILES = frozenset(
+    {
+        "tests/manager/test_contained_unknown_budget_public.py",
+        "tests/recovery/test_inherited_reapply_entry.py",
+        "tests/recovery/test_preseed_reentry.py",
+    }
+)
+
+
 def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
     root = config.rootpath
     for item in items:
-        if item.path.relative_to(root).as_posix() in _SERIAL_FILES:
+        path = item.path.relative_to(root).as_posix()
+        if path in _SERIAL_FILES or path in _SLOW_FILES:
             item.add_marker(pytest.mark.serial)
+        if path in _SLOW_FILES:
+            item.add_marker(pytest.mark.slow)
 
 
 def pytest_configure(config: pytest.Config) -> None:
