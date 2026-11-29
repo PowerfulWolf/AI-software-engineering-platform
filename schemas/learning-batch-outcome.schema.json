@@ -1,0 +1,54 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-software-engineer.local/schemas/learning-batch-outcome.schema.json",
+  "additionalProperties": false,
+  "description": "Immutable PROCESSED fact: one work item formed exactly this proposal.",
+  "properties": {
+    "schema_version": {
+      "const": "v0.1",
+      "default": "v0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "const": "learning_batch_outcome",
+      "default": "learning_batch_outcome",
+      "title": "Kind",
+      "type": "string"
+    },
+    "work_item_id": {
+      "pattern": "^learning_event_[a-f0-9]{64}$",
+      "title": "Work Item Id",
+      "type": "string"
+    },
+    "status": {
+      "const": "PROCESSED",
+      "default": "PROCESSED",
+      "title": "Status",
+      "type": "string"
+    },
+    "event_id": {
+      "pattern": "^learning_event_[a-f0-9]{64}$",
+      "title": "Event Id",
+      "type": "string"
+    },
+    "proposal_id": {
+      "pattern": "^learning_proposal_[a-f0-9]{32}$",
+      "title": "Proposal Id",
+      "type": "string"
+    },
+    "proposal_sha256": {
+      "pattern": "^[a-f0-9]{64}$",
+      "title": "Proposal Sha256",
+      "type": "string"
+    }
+  },
+  "required": [
+    "work_item_id",
+    "event_id",
+    "proposal_id",
+    "proposal_sha256"
+  ],
+  "title": "LearningBatchOutcome",
+  "type": "object"
+}

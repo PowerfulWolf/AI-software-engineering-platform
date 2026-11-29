@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ai-software-engineer.local/schemas/learning-batch-failure.schema.json",
+  "$defs": {
+    "LearningBatchFailureReason": {
+      "description": "Stable, non-secret reason codes for one failed work item attempt.",
+      "enum": [
+        "SOURCE_MISSING",
+        "SOURCE_UNREADABLE",
+        "DIGEST_MISMATCH",
+        "BINDING_MISMATCH",
+        "SCOPE_MISMATCH",
+        "PROPOSAL_CONFLICT",
+        "STORE_ERROR",
+        "UNEXPECTED_ERROR"
+      ],
+      "title": "LearningBatchFailureReason",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "description": "Immutable FAILED fact for one attempt; detail is redacted and bounded.",
+  "properties": {
+    "schema_version": {
+      "const": "v0.1",
+      "default": "v0.1",
+      "title": "Schema Version",
+      "type": "string"
+    },
+    "kind": {
+      "const": "learning_batch_failure",
+      "default": "learning_batch_failure",
+      "title": "Kind",
+      "type": "string"
+    },
+    "work_item_id": {
+      "pattern": "^learning_event_[a-f0-9]{64}$",
+      "title": "Work Item Id",
+      "type": "string"
+    },
+    "status": {
+      "const": "FAILED",
+      "default": "FAILED",
+      "title": "Status",
+      "type": "string"
+    },
+    "attempt": {
+      "minimum": 1,
+      "title": "Attempt",
+      "type": "integer"
+    },
+    "reason_code": {
+      "$ref": "#/$defs/LearningBatchFailureReason"
+    },
+    "detail": {
+      "default": "",
+      "maxLength": 512,
+      "title": "Detail",
+      "type": "string"
+    }
+  },
+  "required": [
+    "work_item_id",
+    "attempt",
+    "reason_code"
+  ],
+  "title": "LearningBatchFailure",
+  "type": "object"
+}
