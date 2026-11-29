@@ -109,7 +109,7 @@ def _lane(root: Path, bound: KnowledgeRunBinding) -> KnowledgeRecordStore:
 
 
 def _known_records(
-    root: Path, bound: KnowledgeRunBinding
+    root: Path, bound: KnowledgeRunBinding, *, timeout_seconds: int = 1
 ) -> tuple[KnowledgeInvocationIntent, KnowledgeInvocationOutcome]:
     records = _lane(root, bound)
     key = bound.run_id + ":intent"
@@ -118,7 +118,7 @@ def _known_records(
     intent.validate_integrity()
     outcome.validate_integrity()
     assert intent.binding == bound and intent.phase == "intent"
-    assert intent.timeout_seconds == 1
+    assert intent.timeout_seconds == timeout_seconds
     assert outcome.intent == intent and len(outcome.executions) == 2
     admission, stopped = (record.observation for record in outcome.executions)
     assert isinstance(admission, StructuredExecutionAdmission)
@@ -265,9 +265,9 @@ def test_actual_queue_claim_is_preserved_in_the_native_knowledge_intent(tmp_path
         _client(tmp_path, executable, bound.role),
         records,
         invocation_journal=KnowledgeInvocationJournal(records, claimed=lambda: claim),
-    ).consult(bound, frozen, {}, timeout_seconds=1)
+    ).consult(bound, frozen, {}, timeout_seconds=30)  # room for interpreter start-up
     assert consultation.binding == bound
-    intent, outcome = _known_records(root, bound)
+    intent, outcome = _known_records(root, bound, timeout_seconds=30)
     assert intent.claim == claim and outcome.intent.claim == claim
     assert intent.claim.assignment == claim.assignment
     assert intent.claim.lease == claim.lease
