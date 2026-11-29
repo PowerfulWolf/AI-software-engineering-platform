@@ -45,8 +45,23 @@ are the wire contracts; Python validation also checks evidence references and ob
   never rewritten merely to improve display wording.
 - New selected background enters future frozen snapshots and is retrieved/cited through existing
   role registries. Historical snapshots and QA/Review independence remain unchanged.
-- Collection is currently explicit, not automatically invoked at every accepted role checkpoint.
-  Upstream observation producers and Manager prerequisite-resolution integration remain open.
+- Collection runs automatically after each owner-fenced acceptance of a Coder/QA/Reviewer report,
+  and the explicit `collect()` endpoint remains. The chain is: acceptance registers one work item
+  per observation, keyed by the `LearningCollectionEvent` ID (`learning_work_items.py`); then one
+  bounded batch (default 20, stable order, durable cursor) turns pending items into pending
+  proposals (`learning_batch.py`); `AutomaticLearningCollector.trigger()` runs that batch under a
+  non-blocking lock (`learning_auto_collection.py`). A missed registration is repaired by
+  `reconcile_learning_work_items`; failed items are retried only explicitly through
+  `retry_failed_learning_work_items`. There is no automatic retry.
+- Explicit and automatic collection share one proposal path (`_observation_proposal` /
+  `_put_proposal`): one observation yields one `proposal_id` whichever entry runs first. A proposal
+  is published exclusively (stage hidden, fsync, rename), so a concurrent publisher only reads the
+  winner back. Existing proposals, authorizations and decisions are never rewritten.
+- Collection failure only changes collection state: a registration, batch, proposal-write or
+  trigger failure, or an interruption between steps, never changes the acceptance result, the
+  QA/Review verdict or Task state, never blocks an accepted report, and never publishes or selects
+  knowledge. Failures are recorded as typed, redacted, bounded collection records.
+- Upstream observation producers and Manager prerequisite-resolution integration remain open.
 
 ## 4. Validation & Error Matrix
 
