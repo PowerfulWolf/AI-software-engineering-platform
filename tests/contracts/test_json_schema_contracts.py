@@ -1,5 +1,6 @@
 """Keep Python domain payloads aligned with the canonical Draft 2020-12 schemas."""
 
+import importlib.util
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
@@ -29,6 +30,12 @@ from ai_software_engineer.learning import (
     LearningDecisionAction,
     LearningTarget,
     ProjectLearningStore,
+)
+from ai_software_engineer.learning_batch import (
+    LearningBatchCursor,
+    LearningBatchFailure,
+    LearningBatchFailureReason,
+    LearningBatchOutcome,
 )
 from ai_software_engineer.runtime import RuntimeConfig
 from ai_software_engineer.spec_documents import CreateSpecDocument, TeamSpecDocumentStore
@@ -454,6 +461,84 @@ def test_learning_proposal_and_decision_satisfy_canonical_schemas(tmp_path: Path
     _assert_valid(authorization.to_wire(), "learning-authorization.schema.json")
     assert view.decision is not None
     _assert_valid(view.decision.to_wire(), "learning-decision.schema.json")
+
+
+LEARNING_BATCH_SCHEMA_NAMES = (
+    "learning-batch-outcome",
+    "learning-batch-failure",
+    "learning-batch-cursor",
+)
+
+
+def test_learning_batch_records_satisfy_canonical_schemas() -> None:
+    event_id = "learning_event_" + "a" * 64
+    outcome = LearningBatchOutcome(
+        work_item_id=event_id,
+        event_id=event_id,
+        proposal_id="learning_proposal_" + "b" * 32,
+        proposal_sha256="c" * 64,
+    )
+    failure = LearningBatchFailure(
+        work_item_id=event_id,
+        attempt=2,
+        reason_code=LearningBatchFailureReason.SOURCE_MISSING,
+        detail="LearningObservationSourceError: SOURCE_MISSING",
+    )
+    first = LearningBatchCursor(sequence=1, after_work_item_id=event_id)
+    second = LearningBatchCursor(
+        sequence=2, after_work_item_id=event_id, previous_cursor_sha256=first.record_sha256()
+    )
+    for name in LEARNING_BATCH_SCHEMA_NAMES:
+        schema = SCHEMAS[f"{name}.schema.json"]
+        assert schema["$schema"] == "https://json-schema.org/draft/2020-12/schema"
+        assert schema["$id"] == f"https://ai-software-engineer.local/schemas/{name}.schema.json"
+        Draft202012Validator.check_schema(schema)
+
+    _assert_valid(outcome.to_wire(), "learning-batch-outcome.schema.json")
+    _assert_valid(failure.to_wire(), "learning-batch-failure.schema.json")
+    _assert_valid(first.to_wire(), "learning-batch-cursor.schema.json")
+    _assert_valid(second.to_wire(), "learning-batch-cursor.schema.json")
+
+    invalid_outcomes: tuple[dict[str, JsonValue], ...] = (
+        {"proposal_id": "learning_proposal_short"},
+        {"status": "FAILED"},
+        {"work_item_id": "../escape"},
+        {"unexpected": True},
+    )
+    for change in invalid_outcomes:
+        _assert_invalid(outcome.to_wire() | change, "learning-batch-outcome.schema.json")
+    invalid_failures: tuple[dict[str, JsonValue], ...] = (
+        {"attempt": 0},
+        {"attempt": "1"},
+        {"reason_code": "SECRET_LEAK"},
+        {"detail": "x" * 513},
+        {"status": "PROCESSED"},
+    )
+    for change in invalid_failures:
+        _assert_invalid(failure.to_wire() | change, "learning-batch-failure.schema.json")
+    invalid_cursors: tuple[dict[str, JsonValue], ...] = (
+        {"sequence": 0},
+        {"previous_cursor_sha256": "not-a-digest"},
+        {"kind": "learning_batch_outcome"},
+    )
+    for change in invalid_cursors:
+        _assert_invalid(second.to_wire() | change, "learning-batch-cursor.schema.json")
+    missing = first.to_wire()
+    missing.pop("after_work_item_id")
+    _assert_invalid(missing, "learning-batch-cursor.schema.json")
+
+
+def test_learning_batch_schemas_match_sync_script() -> None:
+    path = Path(__file__).parents[2] / "scripts" / "sync-learning-batch-schemas.py"
+    spec = importlib.util.spec_from_file_location("sync_learning_batch_schemas", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+
+    for name in LEARNING_BATCH_SCHEMA_NAMES:
+        committed = (SCHEMA_DIR / f"{name}.schema.json").read_bytes()
+        assert module.render_schema(name).encode("utf-8") == committed
+    assert module.main(["--check"]) == 0
 
 
 def test_production_config_schema_rejects_plaintext_secret(tmp_path: Path) -> None:

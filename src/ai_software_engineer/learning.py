@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import TYPE_CHECKING, Annotated, Literal, Self
 
 from pydantic import AwareDatetime, Field, StringConstraints, TypeAdapter, model_validator
 
@@ -52,6 +52,9 @@ from ai_software_engineer.spec_documents import (
     SpecDocumentError,
 )
 
+if TYPE_CHECKING:
+    from ai_software_engineer.learning_events import LearningCollectionEvent
+
 LearningProposalId = Annotated[str, StringConstraints(pattern=r"^learning_proposal_[a-f0-9]{32}$")]
 LearningDecisionId = Annotated[str, StringConstraints(pattern=r"^learning_decision_[a-f0-9]{32}$")]
 LearningAuthorizationId = Annotated[
@@ -64,6 +67,24 @@ _SAFE_FRAGMENT = re.compile(r"[^a-z0-9.-]+")
 
 class LearningError(RuntimeError):
     """Raised when Learning evidence, decisions or publication cannot be trusted."""
+
+
+class LearningObservationSourceCode(StrEnum):
+    """Typed reasons why one event-bound observation source cannot be proposed."""
+
+    SOURCE_MISSING = "SOURCE_MISSING"
+    SOURCE_UNREADABLE = "SOURCE_UNREADABLE"
+    DIGEST_MISMATCH = "DIGEST_MISMATCH"
+    BINDING_MISMATCH = "BINDING_MISMATCH"
+    SCOPE_MISMATCH = "SCOPE_MISMATCH"
+
+
+class LearningObservationSourceError(LearningError):
+    """Raised when a collection event's sealed observation source cannot be trusted."""
+
+    def __init__(self, code: LearningObservationSourceCode, message: str) -> None:
+        self.code = code
+        super().__init__(f"{code.value}: {message}")
 
 
 class LearningTrigger(StrEnum):
@@ -395,6 +416,102 @@ class ProjectLearningStore:
             except (ArtifactStoreError, OSError, ValueError) as error:
                 raise LearningError("Learning observation evidence cannot be trusted") from error
         return self.list()
+
+    def propose_observation_event(
+        self,
+        event: LearningCollectionEvent,
+        *,
+        collected_at: datetime | None = None,
+    ) -> LearningProposalView:
+        """Propose exactly one event-bound sealed observation; never authorize or decide it.
+
+        The sealed source is re-read and every event binding is checked before the same
+        ``_observation_proposal``/``_put_proposal`` path used by ``collect`` runs, so the
+        proposal identity equals the explicit collection identity. An existing proposal,
+        authorization or decision is never rewritten; they are only read back.
+        """
+        self.project.validate_current()
+        timestamp = collected_at or datetime.now(UTC)
+        if timestamp.tzinfo is None or timestamp.utcoffset() is None:
+            raise LearningError("Learning collection timestamp must include a timezone")
+        code = LearningObservationSourceCode
+        if (
+            event.team_id != self.project.manifest.team_id
+            or event.project_id != self.project.manifest.project_id
+        ):
+            raise LearningObservationSourceError(
+                code.SCOPE_MISMATCH, "event belongs to another Team or Project"
+            )
+        matches = [
+            item
+            for item in self.project.repository_registry().discover()
+            if item.repository_id == event.repository_id
+        ]
+        if len(matches) != 1:
+            raise LearningObservationSourceError(
+                code.SCOPE_MISMATCH, "event Repository is not registered to this Project"
+            )
+        repository = matches[0]
+        root = repository.directory("artifacts")
+        source = root / f"{event.artifact_id}.json"
+        if not source.exists() and not source.is_symlink():
+            raise LearningObservationSourceError(
+                code.SOURCE_MISSING, "sealed observation source Artifact is missing"
+            )
+        try:
+            artifact = FileArtifactStore(root, read_only=True).get(event.artifact_id)
+        except (ArtifactStoreError, OSError, ValueError) as error:
+            raise LearningObservationSourceError(
+                code.SOURCE_UNREADABLE, "sealed observation source cannot be read"
+            ) from error
+        if not isinstance(
+            artifact, (ImplementationReportArtifact, QaReportArtifact, ReviewReportArtifact)
+        ):
+            raise LearningObservationSourceError(
+                code.SOURCE_UNREADABLE, "observation source is not a delivery report"
+            )
+        if artifact.integrity.sha256 != event.artifact_sha256:
+            raise LearningObservationSourceError(
+                code.DIGEST_MISMATCH, "sealed Artifact digest differs from the event"
+            )
+        if (
+            artifact.task_id != event.task_id
+            or artifact.producer.run_id != event.run_id
+            or artifact.source_revision != event.source_revision
+            or artifact.producer.role.value != event.role
+        ):
+            raise LearningObservationSourceError(
+                code.BINDING_MISMATCH, "Artifact Task, run, revision or role differs"
+            )
+        observation = next(
+            (
+                item
+                for item in artifact.content.project_observations
+                if item.observation_id == event.observation_id
+            ),
+            None,
+        )
+        if observation is None:
+            raise LearningObservationSourceError(
+                code.BINDING_MISMATCH, "event observation is absent from the sealed report"
+            )
+        proposal = _observation_proposal(
+            self.project, repository.repository_id, artifact, observation, timestamp
+        )
+        self._put_proposal(proposal)
+        directory = self.root / proposal.proposal_id
+        stored = self._read_proposal(directory)
+        authorization_path = directory / "authorization.json"
+        decision_path = directory / "decision.json"
+        return LearningProposalView(
+            proposal=stored,
+            authorization=(
+                self._read_authorization(authorization_path)
+                if authorization_path.exists()
+                else None
+            ),
+            decision=self._read_decision(decision_path) if decision_path.exists() else None,
+        )
 
     def list(self) -> tuple[LearningProposalView, ...]:
         self.project.validate_current()
@@ -941,6 +1058,8 @@ __all__ = [
     "LearningDecision",
     "LearningDecisionAction",
     "LearningError",
+    "LearningObservationSourceCode",
+    "LearningObservationSourceError",
     "LearningProposal",
     "LearningProposalView",
     "LearningTarget",
