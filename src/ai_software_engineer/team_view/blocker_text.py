@@ -117,6 +117,38 @@ _RECOVERY_APPROVAL_ROUTE = re.compile(
 )
 
 
+_PLAN_CAPACITY = re.compile(
+    r"需求过大：技术方案有 (?P<steps>[0-9]+) 个实现步骤，"
+    r"超过单个需求的工作容量 (?P<capacity>[0-9]+)"
+    r"（每次 Coder 最多 (?P<per_run>[0-9]+) 步 × (?P<runs>[0-9]+) 次）。"
+    r"请把需求拆分成更小的需求，或合并实现步骤后重新设计。"
+)
+_JOINT_PLAN_REJECTION = re.compile(
+    r"Rejected plan [0-9a-f]{64}: (?P<detail>[^\n]+)\. Correct the plan on resume\."
+)
+_PLANNER_INVALID_PREFIX = "Planner Agent output is invalid: "
+
+
+def _plan_capacity_blocker(text: str) -> str | None:
+    """Translate only the exact PlanExceedsWorkCapacity sentence and its two fixed wrappers.
+
+    Forms: the bare domain message, the joint PLANNING ``Rejected plan <sha>: ...``
+    next_action and ``Planner Agent output is invalid: ...``.  Every form is a
+    whole-text match; quoted or extended text keeps its existing wording.
+    """
+    joint = _JOINT_PLAN_REJECTION.fullmatch(text)
+    detail = joint.group("detail") if joint else text.removeprefix(_PLANNER_INVALID_PREFIX)
+    match = _PLAN_CAPACITY.fullmatch(detail)
+    if match is None:
+        return None
+    return (
+        f"需求过大：技术方案有 {match.group('steps')} 个实现步骤，"
+        f"超过单个需求的工作容量（上限 {match.group('capacity')} 步，"
+        f"每次 Coder 最多 {match.group('per_run')} 步 × {match.group('runs')} 次），"
+        "平台未启动 Coder。请把需求拆成更小的几个需求后分别提交。"
+    )
+
+
 def _repository_blocker(text: str) -> str | None:
     match = _REPOSITORY_BLOCKED.fullmatch(text)
     if match is None:
@@ -305,6 +337,9 @@ def localize_blocking_text(value: str | None) -> str | None:
     exact = _EXACT.get(text)
     if exact is not None:
         return exact
+    plan_capacity = _plan_capacity_blocker(text)
+    if plan_capacity is not None:
+        return plan_capacity
     repository = _repository_blocker(text)
     if repository is not None:
         return repository

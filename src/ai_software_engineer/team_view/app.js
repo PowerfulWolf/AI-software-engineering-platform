@@ -5413,6 +5413,18 @@ function isLocalizedNativeProviderFailure(text) {
   // prose as another blocker. The fixed native reason and both hashes must fit.
   return /(?:^| )(?:Coder|QA|Reviewer) 第 \d+ 次执行失败：(?:Codex CLI 模型服务执行失败|模型服务认证失败，当前阶段未完成|模型服务触发限流，当前阶段未完成|模型服务或执行器超时，当前阶段未完成)；主错误摘要：[^\r\n]+；(?:执行记录 run_[0-9a-z]+；)?证据摘要 [0-9a-f]{64}；证据摘要 [0-9a-f]{64}。$/.test(text);
 }
+function planCapacityBlocker(text) {
+  // Exact PlanExceedsWorkCapacity sentence, bare or in its two fixed wrappers.
+  // Mirrors blocker_text._plan_capacity_blocker; never a substring match.
+  const joint = text.match(/^Rejected plan [0-9a-f]{64}: ([^\n]+)\. Correct the plan on resume\.$/);
+  const prefix = "Planner Agent output is invalid: ";
+  const detail = joint ? joint[1] : text.startsWith(prefix) ? text.slice(prefix.length) : text;
+  const match = detail.match(
+    /^需求过大：技术方案有 ([0-9]+) 个实现步骤，超过单个需求的工作容量 ([0-9]+)（每次 Coder 最多 ([0-9]+) 步 × ([0-9]+) 次）。请把需求拆分成更小的需求，或合并实现步骤后重新设计。$/,
+  );
+  if (!match) return null;
+  return `需求过大：技术方案有 ${match[1]} 个实现步骤，超过单个需求的工作容量（上限 ${match[2]} 步，每次 Coder 最多 ${match[3]} 步 × ${match[4]} 次），平台未启动 Coder。请把需求拆成更小的几个需求后分别提交。`;
+}
 function humanizeBlockingText(value) {
   const text = String(value || "").trim();
   if (!text) return "暂未记录具体原因。";
@@ -5480,6 +5492,8 @@ function humanizeBlockingText(value) {
     ARTIFACT_VALIDATION: "角色产物未通过完整性校验，平台拒绝推进阶段；请保留原记录并按失败原因恢复。",
   };
   if (Object.prototype.hasOwnProperty.call(exact, text)) return exact[text];
+  const planCapacity = planCapacityBlocker(text);
+  if (planCapacity) return planCapacity;
   if (isLocalizedNativeProviderFailure(text)) return text;
   const roleFailure = text.match(
     /^(?:(?:TRANSIENT_INFRA|NONTRANSIENT_INFRA|POLICY_VIOLATION|INVALID_OUTPUT|VERIFICATION_INCONCLUSIVE|WORK_INTERRUPTED):\s*)?(Coder|QA|Reviewer) failed at attempt (\d+): (.*)$/,
