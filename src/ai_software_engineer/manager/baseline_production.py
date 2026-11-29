@@ -8,13 +8,13 @@ from __future__ import annotations
 
 import hashlib
 import subprocess
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import replace
 from datetime import datetime
 from itertools import islice
 from pathlib import Path
-from typing import Literal, Self
+from typing import TYPE_CHECKING, Literal, Self
 
 from pydantic import AwareDatetime, Field, JsonValue, TypeAdapter, model_validator
 from pymysql.cursors import DictCursor
@@ -64,6 +64,7 @@ from ai_software_engineer.git.mutation import capture_mutation_inventory
 from ai_software_engineer.git.ports import WorktreeRef, WorktreeSpec
 from ai_software_engineer.knowledge.claim_identity import claim_identity_sha256
 from ai_software_engineer.knowledge.store import KnowledgeRecordStore
+from ai_software_engineer.learning_auto_collection import optional_learning_collector
 from ai_software_engineer.learning_work_items import (
     LEARNING_COLLECTION_DIRECTORY,
     optional_learning_registrar,
@@ -177,6 +178,9 @@ from ai_software_engineer.work_queue.invocation import (
 )
 from ai_software_engineer.work_queue.models import QueueClaim, QueuedWorkItem
 from ai_software_engineer.work_queue.worker import AcceptedArtifactStore, WorkerExecutionGuard
+
+if TYPE_CHECKING:
+    from ai_software_engineer.team_workspace import TeamWorkspace
 
 
 class BaselineProposeCommand(DomainModel):
@@ -758,6 +762,7 @@ class ProductionBaselineFactCollector:
         route_root: Path | None = None,
         knowledge_requirement_id: str | None = None,
         native_stop_verifier: ScopedNativeStopVerifier | None = None,
+        open_team: Callable[[], TeamWorkspace] | None = None,
     ) -> None:
         allocation.validate_integrity()
         self.allocation, self.scope, self.requirement_id = allocation, scope, requirement_id
@@ -783,6 +788,18 @@ class ProductionBaselineFactCollector:
                 project_id=scope.project_id,
                 repository_id=scope.repository_id,
                 task_id=allocation.task_id,
+            ),
+            learning_collector=(
+                None
+                if open_team is None
+                else optional_learning_collector(
+                    sidecar_state / LEARNING_COLLECTION_DIRECTORY,
+                    open_team=open_team,
+                    team_id=scope.team_id,
+                    project_id=scope.project_id,
+                    repository_id=scope.repository_id,
+                    task_id=allocation.task_id,
+                )
             ),
         )
         self._scope_held = False

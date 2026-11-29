@@ -12,7 +12,8 @@ L5 records; they are additional exclusive-write records in the same root:
 
 No record contains a timestamp, so replay is byte-identical. The module never
 calls a model provider, never writes an authorization, decision or knowledge
-selection, and is not imported by any production entry point.
+selection. Its production entry is the L7 automatic trigger
+(``learning_auto_collection.AutomaticLearningCollector``) run after report acceptance.
 """
 
 from __future__ import annotations

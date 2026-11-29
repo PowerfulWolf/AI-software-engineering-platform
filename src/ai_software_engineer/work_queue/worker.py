@@ -71,6 +71,7 @@ from ai_software_engineer.work_queue.ports import (
 )
 
 if TYPE_CHECKING:
+    from ai_software_engineer.learning_auto_collection import AutomaticLearningCollector
     from ai_software_engineer.learning_work_items import LearningWorkItemRegistrar
 
 
@@ -378,10 +379,12 @@ class AcceptedArtifactStore:
         guard: WorkerExecutionGuard,
         *,
         learning_registrar: LearningWorkItemRegistrar | None = None,
+        learning_collector: AutomaticLearningCollector | None = None,
     ) -> None:
         self.delegate, self.queue, self.task_id, self.guard = delegate, queue, task_id, guard
         # Optional post-acceptance hook; None keeps acceptance exactly unchanged.
         self.learning_registrar = learning_registrar
+        self.learning_collector = learning_collector
 
     def put(self, artifact: Artifact) -> ArtifactRef:
         if self.queue.admission(self.task_id) is None:
@@ -401,6 +404,12 @@ class AcceptedArtifactStore:
         if registrar is not None:
             with suppress(Exception):
                 registrar.register_accepted(artifact, ref, artifact.producer.run_id)
+        # L7: one bounded automatic Learning batch after registration, isolated the
+        # same way; the returned ref and exception semantics stay unchanged.
+        collector = self.learning_collector
+        if collector is not None:
+            with suppress(Exception):
+                collector.trigger()
         return ref
 
     def _accepted(self) -> dict[str, str] | None:

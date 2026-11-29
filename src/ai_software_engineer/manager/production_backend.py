@@ -224,6 +224,7 @@ from ai_software_engineer.work_queue.ports import DeliveryQueuePending
 
 if TYPE_CHECKING:
     from ai_software_engineer.recovery.models import RecoveryPlan
+    from ai_software_engineer.team_workspace import TeamWorkspace
 
 Clock = Callable[[], datetime]
 ResultT = TypeVar("ResultT")
@@ -1354,18 +1355,28 @@ class ProductionProjectDeliveryBackend:
             proxy_base_url=self._config.codex_cli_proxy_base_url,
         )
         worker_guard = WorkerExecutionGuard()
+        from ai_software_engineer.learning_auto_collection import optional_learning_collector
         from ai_software_engineer.learning_work_items import (
             LEARNING_COLLECTION_DIRECTORY,
             optional_learning_registrar,
         )
 
+        learning_root = facts.workspace.directory("state") / LEARNING_COLLECTION_DIRECTORY
         accepted_artifacts = AcceptedArtifactStore(
             FileArtifactStore(paths.artifacts),
             queue,
             dispatch.task_id,
             worker_guard,
             learning_registrar=optional_learning_registrar(
-                facts.workspace.directory("state") / LEARNING_COLLECTION_DIRECTORY,
+                learning_root,
+                team_id=self._config.team_id,
+                project_id=facts.workspace.manifest.project_id,
+                repository_id=facts.workspace.repository_id,
+                task_id=dispatch.task_id,
+            ),
+            learning_collector=optional_learning_collector(
+                learning_root,
+                open_team=self._learning_team_opener(),
                 team_id=self._config.team_id,
                 project_id=facts.workspace.manifest.project_id,
                 repository_id=facts.workspace.repository_id,
@@ -2584,6 +2595,22 @@ class ProductionProjectDeliveryBackend:
             step.boundary.source_revision,
         )
 
+    def _learning_team_opener(self) -> Callable[[], TeamWorkspace]:
+        """Lazy, read-only reopen of this Host's Team for automatic Learning collection."""
+        manifest = self._organization.manifest
+
+        def open_team() -> TeamWorkspace:
+            from ai_software_engineer.team_workspace import TeamWorkspace
+
+            return TeamWorkspace.initialize(
+                manifest.platform_root,
+                team_id=manifest.team_id,
+                name=manifest.name,
+                read_only=True,
+            )
+
+        return open_team
+
     def _facts(self, preparation: PrepareProjectResult) -> _ProjectFacts:
         if preparation.status is not PrepareProjectStatus.PREPARED:
             raise ValueError("project is not prepared")
@@ -3276,6 +3303,7 @@ class ProductionProjectDeliveryBackend:
             repository_root=str(facts.workspace.repository_root),
         )
         collector = ProductionBaselineFactCollector(
+            open_team=self._learning_team_opener(),
             native_stop_verifier=ScopedNativeStopVerifier(
                 state=facts.workspace.directory("state"),
                 task=task,

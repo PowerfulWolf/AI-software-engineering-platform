@@ -6,7 +6,9 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import stat
+import tempfile
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from enum import StrEnum
@@ -751,18 +753,46 @@ class ProjectLearningStore:
         return f"platform://team/{proposal.team_id}/skills/proposals/{proposal.proposal_id}"
 
     def _put_proposal(self, proposal: LearningProposal) -> None:
+        """Publish one proposal exclusively: stage hidden, fsync, then rename.
+
+        An existing target is only read back and identity-checked (collection time is
+        not identity), so the first immutable proposal, authorization and decision bytes
+        are never rewritten. A concurrent publisher that loses the rename race removes
+        its hidden staging directory and reads the winner back the same way. ``list``
+        ignores hidden entries, so an interrupted staging directory is never a proposal.
+        """
         self.root.mkdir(parents=True, exist_ok=True)
         _require_directory(self.root)
         target = self.root / proposal.proposal_id
         if target.exists() or target.is_symlink():
-            if self._read_proposal(target) != proposal:
-                # Collection time is not identity. Keep the first immutable observation.
-                existing = self._read_proposal(target)
-                if _proposal_identity(existing) != _proposal_identity(proposal):
-                    raise LearningError("Learning proposal identity collision")
+            self._verify_existing_proposal(target, proposal)
             return
-        target.mkdir()
-        _write_new(target / "proposal.json", proposal.model_dump_json(indent=2).encode())
+        try:
+            staging = Path(tempfile.mkdtemp(prefix=f".{proposal.proposal_id}.", dir=self.root))
+        except OSError as error:
+            raise LearningError("Learning proposal could not be staged") from error
+        try:
+            _write_new(staging / "proposal.json", proposal.model_dump_json(indent=2).encode())
+            _fsync_directory(staging)
+            try:
+                os.rename(staging, target)
+            except OSError as error:
+                # A concurrent publisher won (EEXIST/ENOTEMPTY); verify its proposal below.
+                if not (target.exists() or target.is_symlink()):
+                    raise LearningError("Learning proposal could not be published") from error
+            else:
+                _fsync_directory(self.root)
+                return
+        finally:
+            if staging.exists() and not staging.is_symlink():
+                shutil.rmtree(staging, ignore_errors=True)
+        self._verify_existing_proposal(target, proposal)
+
+    def _verify_existing_proposal(self, target: Path, proposal: LearningProposal) -> None:
+        existing = self._read_proposal(target)
+        # Collection time is not identity. Keep the first immutable observation.
+        if existing != proposal and _proposal_identity(existing) != _proposal_identity(proposal):
+            raise LearningError("Learning proposal identity collision")
 
     def _read_proposal(self, directory: Path) -> LearningProposal:
         _require_directory(directory)
@@ -1040,6 +1070,17 @@ def _read_regular(path: Path, maximum: int) -> bytes:
     if len(payload) > maximum:
         raise LearningError("Learning record exceeds its size limit")
     return payload
+
+
+def _fsync_directory(path: Path) -> None:
+    try:
+        descriptor = os.open(path, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(descriptor)
+        finally:
+            os.close(descriptor)
+    except OSError as error:
+        raise LearningError("Learning record directory could not be synchronized") from error
 
 
 def _write_new(path: Path, payload: bytes) -> None:
