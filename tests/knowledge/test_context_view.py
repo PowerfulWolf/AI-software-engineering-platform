@@ -59,3 +59,25 @@ def test_view_is_deterministic_for_the_same_context() -> None:
     bundle = _bundle(_section("a", "alpha", 10), _section("b", "beta", 5))
     assert knowledge_context_view(bundle) == knowledge_context_view(bundle)
     assert [item["name"] for item in knowledge_context_view(bundle)["sections"]] == ["b", "a"]
+
+
+def test_consultation_payload_bounds_long_text_but_keeps_short_fields() -> None:
+    from ai_software_engineer.knowledge.context_view import (
+        CONSULTATION_STRING_CHARS,
+        bounded_consultation_payload,
+    )
+
+    long_text = "y" * 50_000
+    payload = {
+        "requirement": "短需求",
+        "context": {"files": [long_text, long_text], "count": 2},
+        "flags": (True, None),
+    }
+    view = bounded_consultation_payload(payload)
+    assert view["requirement"] == "短需求"
+    files = view["context"]["files"]  # type: ignore[index]
+    assert files[0].startswith("y" * CONSULTATION_STRING_CHARS)
+    assert sha256(long_text.encode()).hexdigest() in files[0]
+    assert len(str(view)) < 20_000
+    assert view["context"]["count"] == 2  # type: ignore[index]
+    assert view == bounded_consultation_payload(payload)

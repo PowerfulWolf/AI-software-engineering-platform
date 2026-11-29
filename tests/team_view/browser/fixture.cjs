@@ -7,12 +7,21 @@ const { chromium } = require("playwright");
 const { assertSafeBrowserLaunch } = require("./browser-launch-guard.cjs");
 const { operationManifest } = require("../console-capabilities-fixture.cjs");
 const assets = path.resolve(__dirname, "../../../src/ai_software_engineer/team_view");
-const operation = (status = "QUEUED", overrides = {}) => ({
-  operation_id: "operation_fixture", status, updated_at: "2026-09-21T00:00:00Z",
-  intent: { action: "CONTINUE_DELIVERY", project_id: "project_fixture", delivery_id: "request_fixture" },
-  error_summary: status === "FAILED" ? "模型暂不可用" : null,
-  ...overrides,
-});
+const operation = (status = "QUEUED", overrides = {}) => {
+  const record = {
+    operation_id: "operation_fixture", status, updated_at: "2026-09-21T00:00:00Z",
+    intent: { action: "CONTINUE_DELIVERY", project_id: "project_fixture", delivery_id: "request_fixture" },
+    error_summary: status === "FAILED" ? "模型暂不可用" : null,
+    ...overrides,
+  };
+  // The real service binds every Requirement-scoped result to its Requirement; a
+  // fixture result that does not say otherwise belongs to the intent's Requirement.
+  const result = record.result;
+  if (result && typeof result === "object" && !("delivery_id" in result) && record.intent?.delivery_id) {
+    record.result = {project_id: record.intent.project_id, delivery_id: record.intent.delivery_id, ...result};
+  }
+  return record;
+};
 async function ui(t, options = {}) {
   const channel = process.env.ASE_UI_BROWSER_CHANNEL || "chrome";
   assertSafeBrowserLaunch({platform: process.platform, channel,

@@ -610,10 +610,16 @@ class KnowledgeAwareStructuredClient:
             enriched["repository_inspection"] = [r.to_wire() for r in self.repository_inspection]
             enriched["knowledge_source_identity_kind"] = "aggregate_scope_fingerprint_not_git"
         try:
+            from ai_software_engineer.knowledge.context_view import (
+                bounded_consultation_payload,
+            )
+
+            # Knowledge calls choose queries and judge evidence; they get a bounded
+            # view. The stage reply below still receives the full payload.
             consultation = self.consultations.consult(
                 self.binding,
                 self.snapshot,
-                enriched,
+                bounded_consultation_payload(enriched),
                 timeout_seconds=knowledge_phase_timeout(self.binding.role, timeout_seconds),
             )
         except ValidationError as error:

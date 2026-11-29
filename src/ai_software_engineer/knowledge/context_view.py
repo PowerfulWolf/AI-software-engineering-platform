@@ -9,6 +9,9 @@ metadata, plus a short excerpt for the first sections, within a fixed budget.
 
 from __future__ import annotations
 
+from collections.abc import Mapping
+from hashlib import sha256
+
 from ai_software_engineer.context import ContextBundle
 
 CONTEXT_VIEW_VERSION = "knowledge-context-view-v1"
@@ -43,3 +46,38 @@ def knowledge_context_view(context: ContextBundle) -> dict[str, object]:
         "used_input_tokens": context.budget.used_input_tokens,
         "sections": sections,
     }
+
+
+CONSULTATION_STRING_CHARS = 4_000
+CONSULTATION_TOTAL_CHARS = 60_000
+
+
+def bounded_consultation_payload(payload: Mapping[str, object]) -> dict[str, object]:
+    """Return a deterministic copy of a role payload with long text values cut down.
+
+    Upstream roles hand their whole stage input to the knowledge calls. Requirement
+    text and approved documents are short; repository context and earlier artifacts
+    can be very long. Each long string keeps its head, its length and its digest, so
+    the knowledge calls still see what the text is about and which exact text it was.
+    """
+    budget = [CONSULTATION_TOTAL_CHARS]
+
+    def bound(value: object) -> object:
+        if isinstance(value, str):
+            limit = min(CONSULTATION_STRING_CHARS, max(budget[0], 200))
+            if len(value) <= limit:
+                budget[0] -= len(value)
+                return value
+            budget[0] -= limit
+            return (
+                value[:limit]
+                + f"\n…[knowledge view: {len(value) - limit} more characters omitted;"
+                + f" sha256={sha256(value.encode()).hexdigest()}]"
+            )
+        if isinstance(value, Mapping):
+            return {str(key): bound(item) for key, item in value.items()}
+        if isinstance(value, list | tuple):
+            return [bound(item) for item in value]
+        return value
+
+    return {str(key): bound(item) for key, item in payload.items()}
