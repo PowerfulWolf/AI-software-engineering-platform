@@ -1373,6 +1373,7 @@ class ProductionProjectDeliveryBackend:
                 project_id=facts.workspace.manifest.project_id,
                 repository_id=facts.workspace.repository_id,
                 task_id=dispatch.task_id,
+                enabled=self._config.execution_retry_policy.automatic_learning_collection,
             ),
             learning_collector=optional_learning_collector(
                 learning_root,
@@ -1381,6 +1382,7 @@ class ProductionProjectDeliveryBackend:
                 project_id=facts.workspace.manifest.project_id,
                 repository_id=facts.workspace.repository_id,
                 task_id=dispatch.task_id,
+                enabled=self._config.execution_retry_policy.automatic_learning_collection,
             ),
         )
         definitions = _agent_definitions(dispatch, _task_commands(facts.profile))
@@ -3304,6 +3306,9 @@ class ProductionProjectDeliveryBackend:
         )
         collector = ProductionBaselineFactCollector(
             open_team=self._learning_team_opener(),
+            automatic_learning_collection=(
+                self._config.execution_retry_policy.automatic_learning_collection
+            ),
             native_stop_verifier=ScopedNativeStopVerifier(
                 state=facts.workspace.directory("state"),
                 task=task,

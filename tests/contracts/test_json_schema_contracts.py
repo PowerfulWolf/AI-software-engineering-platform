@@ -270,6 +270,40 @@ def test_production_config_schema_declares_coder_max_steps_per_run() -> None:
         _assert_invalid(payload, "production-config.schema.json")
 
 
+def test_production_config_schema_declares_automatic_learning_collection() -> None:
+    from ai_software_engineer.domain.retry_policy import ExecutionRetryPolicy
+
+    definitions = cast(
+        dict[str, dict[str, object]], SCHEMAS["production-config.schema.json"]["$defs"]
+    )
+    policy = definitions["ExecutionRetryPolicy"]
+    properties = cast(dict[str, object], policy["properties"])
+    assert policy["additionalProperties"] is False
+    assert properties["automatic_learning_collection"] == {
+        "default": True,
+        "title": "Automatic Learning Collection",
+        "type": "boolean",
+    }
+    pydantic_schema = ExecutionRetryPolicy.model_json_schema()["properties"]
+    assert (
+        properties["automatic_learning_collection"]
+        == pydantic_schema["automatic_learning_collection"]
+    )
+    _assert_valid(ProductionConfig.default().to_wire(), "production-config.schema.json")
+    for accepted in (True, False):
+        payload = ProductionConfig.default().to_wire()
+        payload["execution_retry_policy"] = {"automatic_learning_collection": accepted}
+        _assert_valid(payload, "production-config.schema.json")
+    rejected: tuple[JsonValue, ...] = (0, 1, "false", "true", None)
+    for value in rejected:
+        payload = ProductionConfig.default().to_wire()
+        payload["execution_retry_policy"] = {"automatic_learning_collection": value}
+        _assert_invalid(payload, "production-config.schema.json")
+    payload = ProductionConfig.default().to_wire()
+    payload["execution_retry_policy"] = {"automatic_learning_collections": True}
+    _assert_invalid(payload, "production-config.schema.json")
+
+
 def test_maximum_execution_policy_task_and_nested_schemas() -> None:
     from ai_software_engineer.domain import Task
     from ai_software_engineer.domain.retry_policy import DeliveryRetryPolicy, TransientRetryPolicy

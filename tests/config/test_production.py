@@ -198,6 +198,39 @@ def test_design_retry_policy_rejects_invalid_limits(
         ProductionConfig.model_validate({**_payload(tmp_path), "design_retry_policy": {key: value}})
 
 
+def test_automatic_learning_collection_round_trips_and_matches_schema(tmp_path: Path) -> None:
+    schema = json.loads(
+        (Path(__file__).parents[2] / "schemas" / "production-config.schema.json").read_text()
+    )
+    validator = Draft202012Validator(schema)
+    default = ProductionConfig.model_validate(_payload(tmp_path))
+    assert default.execution_retry_policy.automatic_learning_collection is True
+    validator.validate(default.to_wire())
+    payload = {
+        **_payload(tmp_path),
+        "execution_retry_policy": {"automatic_learning_collection": False},
+    }
+    config = ProductionConfig.model_validate(payload)
+    assert config.execution_retry_policy.automatic_learning_collection is False
+    wire = config.to_wire()
+    policy = wire["execution_retry_policy"]
+    assert isinstance(policy, dict)
+    assert policy["automatic_learning_collection"] is False
+    assert ProductionConfig.model_validate(wire) == config
+    validator.validate(wire)
+    path = tmp_path / "config.json"
+    path.write_text(json.dumps(wire), encoding="utf-8")
+    assert ProductionConfig.from_file(path) == config
+    for value in (0, 1, "false"):
+        invalid = {
+            **_payload(tmp_path),
+            "execution_retry_policy": {"automatic_learning_collection": value},
+        }
+        with pytest.raises(ValidationError):
+            ProductionConfig.model_validate(invalid)
+        assert list(validator.iter_errors(invalid))
+
+
 def test_environment_selects_config_path(tmp_path: Path) -> None:
     path = tmp_path / "config.json"
     path.write_text(json.dumps(_payload(tmp_path)), encoding="utf-8")

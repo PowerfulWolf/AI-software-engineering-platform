@@ -126,6 +126,11 @@
           "minimum": 1,
           "title": "Coder Max Steps Per Run",
           "type": "integer"
+        },
+        "automatic_learning_collection": {
+          "default": true,
+          "title": "Automatic Learning Collection",
+          "type": "boolean"
         }
       },
       "title": "ExecutionRetryPolicy",

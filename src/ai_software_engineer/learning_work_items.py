@@ -17,7 +17,7 @@ verdicts.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
@@ -206,13 +206,23 @@ class LearningWorkItemStore:
 
 
 def optional_learning_registrar(
-    store_root: Path, *, team_id: str, project_id: str, repository_id: str, task_id: str
+    store_root: Path,
+    *,
+    team_id: str,
+    project_id: str,
+    repository_id: str,
+    task_id: str,
+    enabled: bool = True,
 ) -> LearningWorkItemRegistrar | None:
     """Return a registrar, or None when the owning identities are not valid Learning scope.
 
     Wiring Learning registration into a collector or store must never make that
     collector fail to construct; without a valid scope there is nothing to register.
+    ``enabled=False`` (automatic collection switched off) returns None without IO,
+    so acceptance neither registers nor triggers; explicit entry points are unaffected.
     """
+    if not enabled:
+        return None
     try:
         ownership = TaskOwnership(
             team_id=team_id, project_id=project_id, repository_id=repository_id, task_id=task_id
@@ -369,6 +379,87 @@ def _rejected_ids(queue: LearningAcceptanceQueue, task_id: str) -> frozenset[str
     return rejected
 
 
+@dataclass(frozen=True, slots=True)
+class _ValidatedReport:
+    publication: AcceptedRoleArtifact
+    artifact: Artifact
+
+
+def _validated_accepted_reports(
+    registrar: LearningWorkItemRegistrar,
+    *,
+    ownership: TaskOwnership,
+    queue: LearningAcceptanceQueue,
+    artifacts: LearningArtifactReader,
+) -> Iterator[_ValidatedReport | LearningReconcileSkip]:
+    """Yield accepted, digest/binding-verified reports or fail-closed skips, in order.
+
+    Shared by reconcile and backfill. Only SQL publication records are considered;
+    publications retired by a consumed rejection decision are RETIRED; foreign Task,
+    unreadable Artifact, digest or Task/run/source mismatch fail closed and record a
+    ``registration-failures`` entry exactly as before.
+    """
+    task_id = ownership.task_id
+    if queue.admission(task_id) is None:
+        return
+    rejected = _rejected_ids(queue, task_id)
+    seen: set[str] = set()
+
+    def fail(
+        publication: AcceptedRoleArtifact,
+        reason: LearningRegistrationReason,
+        detail: BaseException | str,
+    ) -> LearningReconcileSkip:
+        receipt = publication.receipt
+        record = LearningRegistrationFailure(
+            task_id=_bounded(publication.task_id),
+            artifact_id=_bounded(receipt.artifact_id),
+            artifact_sha256=_bounded(receipt.sha256),
+            run_id=_bounded(publication.run_id),
+            reason_code=reason,
+            detail=_safe_detail(detail),
+        )
+        registrar._record_failure(record)
+        return LearningReconcileSkip(artifact_id=receipt.artifact_id, reason=reason)
+
+    for publication in queue.accepted(task_id):
+        receipt = publication.receipt
+        identity = receipt.artifact_id
+        if identity in seen:
+            continue
+        seen.add(identity)
+        if identity in rejected:
+            yield LearningReconcileSkip(artifact_id=identity, reason="RETIRED")
+            continue
+        if publication.task_id != task_id:
+            yield fail(publication, LearningRegistrationReason.BINDING_MISMATCH, "foreign Task")
+            continue
+        try:
+            artifact = artifacts.get(identity)
+        except Exception as error:
+            yield fail(publication, LearningRegistrationReason.ARTIFACT_UNREADABLE, error)
+            continue
+        if artifact.artifact_id != identity or artifact.integrity.sha256 != receipt.sha256:
+            yield fail(
+                publication,
+                LearningRegistrationReason.DIGEST_MISMATCH,
+                "accepted publication digest does not match the sealed Artifact",
+            )
+            continue
+        if (
+            artifact.task_id != task_id
+            or artifact.producer.run_id != publication.run_id
+            or artifact.source_revision != publication.source_revision
+        ):
+            yield fail(
+                publication,
+                LearningRegistrationReason.BINDING_MISMATCH,
+                "Artifact Task, run or source revision differs from its publication",
+            )
+            continue
+        yield _ValidatedReport(publication=publication, artifact=artifact)
+
+
 def reconcile_learning_work_items(
     store: LearningWorkItemStore,
     *,
@@ -384,74 +475,23 @@ def reconcile_learning_work_items(
     publication digest, Task, run and source revision; otherwise it is skipped
     fail-closed with a recorded reason. No provider is called; replay is idempotent.
     """
-    task_id = ownership.task_id
-    if queue.admission(task_id) is None:
-        return LearningReconcileResult()
-    rejected = _rejected_ids(queue, task_id)
     registrar = LearningWorkItemRegistrar(store.root, ownership, store=store)
     registered: list[str] = []
     existing: list[str] = []
     skipped: list[LearningReconcileSkip] = []
-    seen: set[str] = set()
-
-    def fail(
-        publication: AcceptedRoleArtifact,
-        reason: LearningRegistrationReason,
-        detail: BaseException | str,
-    ) -> None:
-        receipt = publication.receipt
-        record = LearningRegistrationFailure(
-            task_id=_bounded(publication.task_id),
-            artifact_id=_bounded(receipt.artifact_id),
-            artifact_sha256=_bounded(receipt.sha256),
-            run_id=_bounded(publication.run_id),
-            reason_code=reason,
-            detail=_safe_detail(detail),
-        )
-        registrar._record_failure(record)
-        skipped.append(LearningReconcileSkip(artifact_id=receipt.artifact_id, reason=reason))
-
-    for publication in queue.accepted(task_id):
-        receipt = publication.receipt
-        identity = receipt.artifact_id
-        if identity in seen:
+    for entry in _validated_accepted_reports(
+        registrar, ownership=ownership, queue=queue, artifacts=artifacts
+    ):
+        if isinstance(entry, LearningReconcileSkip):
+            skipped.append(entry)
             continue
-        seen.add(identity)
-        if identity in rejected:
-            skipped.append(LearningReconcileSkip(artifact_id=identity, reason="RETIRED"))
-            continue
-        if publication.task_id != task_id:
-            fail(publication, LearningRegistrationReason.BINDING_MISMATCH, "foreign Task")
-            continue
-        try:
-            artifact = artifacts.get(identity)
-        except Exception as error:
-            fail(publication, LearningRegistrationReason.ARTIFACT_UNREADABLE, error)
-            continue
-        if artifact.artifact_id != identity or artifact.integrity.sha256 != receipt.sha256:
-            fail(
-                publication,
-                LearningRegistrationReason.DIGEST_MISMATCH,
-                "accepted publication digest does not match the sealed Artifact",
-            )
-            continue
-        if (
-            artifact.task_id != task_id
-            or artifact.producer.run_id != publication.run_id
-            or artifact.source_revision != publication.source_revision
-        ):
-            fail(
-                publication,
-                LearningRegistrationReason.BINDING_MISMATCH,
-                "Artifact Task, run or source revision differs from its publication",
-            )
-            continue
-        outcome = registrar.register_accepted(artifact, receipt, publication.run_id)
+        publication, artifact = entry.publication, entry.artifact
+        outcome = registrar.register_accepted(artifact, publication.receipt, publication.run_id)
         registered.extend(outcome.registered)
         existing.extend(outcome.existing)
         skipped.extend(
             LearningReconcileSkip(
-                artifact_id=identity,
+                artifact_id=artifact.artifact_id,
                 reason=item.reason_code,
                 observation_id=item.observation_id,
             )
