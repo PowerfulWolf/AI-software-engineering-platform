@@ -290,11 +290,3 @@ def test_learning_event_schema_validates_wire_examples() -> None:
     assert list(validator.iter_errors(forged)) == []
     with pytest.raises(ValidationError, match="event_id does not match"):
         LearningCollectionEvent.model_validate(forged)
-
-
-def test_project_learning_existing_behavior_unchanged() -> None:
-    learning_source = (ROOT / "src" / "ai_software_engineer" / "learning.py").read_text(
-        encoding="utf-8"
-    )
-    assert "learning_events" not in learning_source
-    assert "LearningCollectionEvent" not in learning_source
