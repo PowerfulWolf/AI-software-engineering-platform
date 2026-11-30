@@ -26,6 +26,7 @@ from ai_software_engineer.domain.task import Task
 from ai_software_engineer.domain.workforce import TaskLease
 from ai_software_engineer.manager.delivery_checkpoint import DeliveryId, Sha256
 from ai_software_engineer.multi_directory.models import JointCheckpoint, JointStage
+from ai_software_engineer.orchestration.stalled_continuation import stalled_continuation_revision
 from ai_software_engineer.orchestration.state_machine import (
     TERMINAL_STATUSES,
     apply_event,
@@ -416,16 +417,20 @@ class RequirementCancellationService:
                 ):
                     raise RequirementCancellationRejected("需求仍有非工程等待的队列, 暂不能关闭。")
                 facts = disposition.facts
+                checkpoint = self._wait_checkpoint(original, item)
                 if (
-                    item.role is not expected_role
+                    item.role
+                    is not (
+                        AgentRole.CODER if checkpoint != original.state_revision else expected_role
+                    )
                     or item.attempt != original.task.attempts
                     or facts.task_id != original.task.id
                     or facts.work_item_id != item.id
                     or facts.role is not item.role
                     or facts.task_intent_sha256 != task_intent_sha256(original.task)
                     or facts.source_revision != self._waiting_source(original, item)
-                    or facts.checkpoint_sequence != original.state_revision
-                    or item.checkpoint_sequence != original.state_revision
+                    or facts.checkpoint_sequence != checkpoint
+                    or item.checkpoint_sequence != checkpoint
                 ):
                     raise RequirementCancellationRejected(
                         "工程等待与当前任务事实不一致, 暂不能关闭。"
@@ -434,10 +439,24 @@ class RequirementCancellationService:
         if not waiting:
             raise RequirementCancellationRejected("需求没有可核验的工程等待, 暂不能关闭。")
 
+    def _wait_checkpoint(self, original: CancellationTaskInventory, item: QueuedWorkItem) -> int:
+        """The Task revision a wait binds: current, or one behind for a Coder stall."""
+        stalled = stalled_continuation_revision(
+            item.wait_disposition,
+            item_attempt=item.attempt,
+            task_status=original.task.status,
+            task_attempts=original.task.attempts,
+            events=self.repository.list_events(original.task.id),
+        )
+        if stalled is not None and stalled == original.state_revision:
+            return original.state_revision - 1
+        return original.state_revision
+
     def _waiting_source(self, original: CancellationTaskInventory, item: QueuedWorkItem) -> str:
         if not isinstance(self.queue, RequirementCancellationStepReader):
             return original.source_revision
         step = self.queue.step(item.id)
+        checkpoint = self._wait_checkpoint(original, item)
         bound = step.work_item
         if (
             bound.id,
@@ -452,7 +471,7 @@ class RequirementCancellationService:
             original.task.id,
             item.role,
             item.attempt,
-            original.state_revision,
+            checkpoint,
             original.repository_id,
             (original.task.repository,),
         ) or (
@@ -460,7 +479,7 @@ class RequirementCancellationService:
             step.boundary.role,
             step.boundary.attempt,
             step.boundary.checkpoint_sequence,
-        ) != (original.task.id, item.role, item.attempt, original.state_revision):
+        ) != (original.task.id, item.role, item.attempt, checkpoint):
             raise RequirementCancellationRejected("工程等待与当前队列执行边界不一致, 暂不能关闭。")
         return step.boundary.source_revision
 

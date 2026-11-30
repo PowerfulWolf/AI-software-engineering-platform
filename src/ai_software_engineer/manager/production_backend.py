@@ -95,6 +95,10 @@ from ai_software_engineer.manager.baseline import (
     FileProjectBaselineCompilationStore,
     ProjectSpecBaseline,
 )
+from ai_software_engineer.manager.coder_scope_grants import (
+    task_coder_scope_floor,
+    task_coder_scope_paths,
+)
 from ai_software_engineer.manager.delivery import (
     ApproveProductSpec,
     DeliveryBackendFailure,
@@ -1385,7 +1389,9 @@ class ProductionProjectDeliveryBackend:
                 enabled=self._config.execution_retry_policy.automatic_learning_collection,
             ),
         )
-        definitions = _agent_definitions(dispatch, _task_commands(facts.profile))
+        definitions = _agent_definitions(
+            dispatch, _task_commands(facts.profile), state_root=facts.workspace.directory("state")
+        )
         plan_adapter = ExecutionPlanAgentAdapter(
             task=dispatch.task,
             product_spec=spec,
@@ -2393,6 +2399,9 @@ class ProductionProjectDeliveryBackend:
             interruption_control=interruption_control,
             coder_execution_inputs=baseline_inputs,
             verification_reservation=QueuedVerificationReservation(queue),
+            coder_scope_floor=lambda current: task_coder_scope_floor(
+                facts.workspace.directory("state"), current
+            ),
             delivery_failure_control=failure_control,
             invocation_control=PreflightInvocationControl(
                 delegate=invocation_control,
@@ -2592,7 +2601,11 @@ class ProductionProjectDeliveryBackend:
             facts,
             task,
             plan,
-            _agent_definitions(dispatch, _task_commands(facts.profile)),
+            _agent_definitions(
+                dispatch,
+                _task_commands(facts.profile),
+                state_root=facts.workspace.directory("state"),
+            ),
             registry,
             step.boundary.source_revision,
         )
@@ -3089,9 +3102,9 @@ class ProductionProjectDeliveryBackend:
         queue = self._role_queue or production_role_queue(self._dsn)
         state = facts.workspace.directory("state")
         guard = WorkerExecutionGuard()
-        permissions = _agent_definitions(allocation, _task_commands(facts.profile))[
-            AgentRole.CODER
-        ].permissions
+        permissions = _agent_definitions(
+            allocation, _task_commands(facts.profile), state_root=state
+        )[AgentRole.CODER].permissions
         expected_scope = ContinuationScope(
             team_id=self._config.team_id,
             project_id=facts.workspace.manifest.project_id,
@@ -3334,9 +3347,11 @@ class ProductionProjectDeliveryBackend:
             git=manager,
             sidecar_state=facts.workspace.directory("state"),
             locks_root=facts.workspace.directory("state") / "queue-worker-locks",
-            permissions=_agent_definitions(dispatch, _task_commands(facts.profile))[
-                AgentRole.CODER
-            ].permissions,
+            permissions=_agent_definitions(
+                dispatch,
+                _task_commands(facts.profile),
+                state_root=facts.workspace.directory("state"),
+            )[AgentRole.CODER].permissions,
             source_native_rules=facts.profile.native_rules,
             structured_project_rules=facts.baseline.rules,
             runtime_manifest_sha256=digest(self._config.to_wire()),
@@ -3851,9 +3866,16 @@ def _continuation_context(
 def _agent_definitions(
     dispatch: DeliveryAllocation,
     commands: tuple[str, ...],
+    *,
+    state_root: Path | None = None,
 ) -> dict[AgentRole, AgentDefinition]:
     constraints = dispatch.task.constraints
     allowed_paths = constraints.allowed_paths if constraints is not None else ()
+    if state_root is not None:
+        # Exact human-approved Coder scope grants extend only the runtime permission,
+        # never the frozen Task constraints or its intent digest.
+        granted = task_coder_scope_paths(state_root, dispatch.task)
+        allowed_paths = (*allowed_paths, *(path for path in granted if path not in allowed_paths))
     definitions: dict[AgentRole, AgentDefinition] = {
         AgentRole.ORCHESTRATOR: AgentDefinition(
             id="agent_team_orchestrator",

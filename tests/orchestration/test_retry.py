@@ -562,6 +562,10 @@ def test_coder_progress_stall_needs_consecutive_identical_checkpoints() -> None:
     assert not coder_progress_stalled((*same[:3], progress(4, ("step_a", "step_b"))))
     assert not coder_progress_stalled((same[0], same[1], same[2], progress(5, ("step_a",))))
     assert not coder_progress_stalled(same, frozenset({"art_progress_002"}))
+    # A human scope grant at checkpoint 3 restarts the window from that checkpoint.
+    assert not coder_progress_stalled(same, floor=3)
+    longer = (*same, progress(5, ("step_a",)), progress(6, ("step_a",)))
+    assert coder_progress_stalled(longer, floor=3)
 
 
 class CrashAfterQaRejectionOrchestrator(RetryingOrchestrator):
@@ -698,6 +702,26 @@ def test_stalled_coder_with_engineering_policy_waits_at_its_open_checkpoint(
         assert len(evidence) == 1 and evidence[0].startswith("art_progress_")
         coder_runs = [item for item in adapter.requests if item.role is AgentRole.CODER]
         assert len(coder_runs) == CODER_STALL_RUNS + 1
+
+        # An approved scope grant at the stalled checkpoint restarts the stall window:
+        # the same Task resumes from CONTINUE_REQUIRED instead of waiting again at once.
+        stalled_checkpoint = len(coder_runs)
+        resumed = RetryingOrchestrator(
+            repository=repository,
+            artifact_store=FileArtifactStore(tmp_path / "artifacts"),
+            context_builder=FileRunContextBuilder(repository_root),
+            agent_adapter=adapter,
+            agent_definitions=_definitions(),
+            identities=AttemptIdentityFactory(),
+            clock=_clock,
+            delivery_failure_control=Control(),
+            coder_scope_floor=lambda _task: stalled_checkpoint,
+        )
+        with pytest.raises(Waiting):
+            resumed.run_task(task.id)
+        coder_runs = [item for item in adapter.requests if item.role is AgentRole.CODER]
+        assert len(coder_runs) == 2 * CODER_STALL_RUNS + 1
+        assert len(calls) == 2
 
 
 def test_quota_exhausted_role_waits_for_a_human_model_decision(tmp_path: Path) -> None:

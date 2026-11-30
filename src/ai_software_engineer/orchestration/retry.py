@@ -281,7 +281,13 @@ class RetryingOrchestrator(SerialOrchestrator):
                         source_revision=active_progress.source_revision,
                     )
                 if coder_progress_stalled(
-                    self._artifacts_for_task(task.id), coder_source.superseded_artifact_ids
+                    self._artifacts_for_task(task.id),
+                    coder_source.superseded_artifact_ids,
+                    floor=(
+                        self._coder_scope_floor(task)
+                        if self._coder_scope_floor is not None
+                        else None
+                    ),
                 ):
                     # Stop before the remaining allowance is spent on a step the Coder
                     # cannot finish (for example a file outside its write scope).
@@ -1301,14 +1307,22 @@ CODER_STALL_WAIT_REASON = (
 
 
 def coder_progress_stalled(
-    artifacts: tuple[Artifact, ...], superseded_artifact_ids: frozenset[str] = frozenset()
+    artifacts: tuple[Artifact, ...],
+    superseded_artifact_ids: frozenset[str] = frozenset(),
+    *,
+    floor: int | None = None,
 ) -> bool:
-    """True when the last CODER_STALL_RUNS checkpoints added no completed plan step."""
+    """True when the last CODER_STALL_RUNS checkpoints added no completed plan step.
+
+    ``floor`` is the progress checkpoint at which a human approved more Coder write
+    scope; earlier checkpoints cannot count against the Coder's new allowance.
+    """
     by_sequence: dict[int, CoderProgressArtifact] = {}
     for artifact in artifacts:
         if (
             isinstance(artifact, CoderProgressArtifact)
             and artifact.artifact_id not in superseded_artifact_ids
+            and (floor is None or artifact.content.checkpoint_sequence >= floor)
         ):
             by_sequence[artifact.content.checkpoint_sequence] = artifact
     sequences = sorted(by_sequence)

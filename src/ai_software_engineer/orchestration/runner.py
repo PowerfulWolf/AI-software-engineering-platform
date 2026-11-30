@@ -173,8 +173,11 @@ class SerialOrchestrator:
         invocation_control: AgentInvocationControl | None = None,
         coder_execution_inputs: CoderExecutionInputResolver | None = None,
         verification_reservation: VerificationReservation | None = None,
+        coder_scope_floor: Callable[[Task], int | None] | None = None,
     ) -> None:
         self._repository = repository
+        # Latest human-approved Coder scope checkpoint; stall detection restarts there.
+        self._coder_scope_floor = coder_scope_floor
         self._transition_gate = transition_gate
         self.execution_control = execution_control
         self._interruption_control = interruption_control

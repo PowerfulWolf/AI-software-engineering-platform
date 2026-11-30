@@ -12,6 +12,7 @@ from pydantic import AwareDatetime, Field, StrictBool, StrictInt, StringConstrai
 from ai_software_engineer.agents.execution import PausedInvocationProof
 from ai_software_engineer.domain.agent import AgentPermissions
 from ai_software_engineer.domain.artifact import ArtifactId
+from ai_software_engineer.domain.coder_scope import CoderScopeRequestEvidence
 from ai_software_engineer.domain.continuation import ContinuationCause
 from ai_software_engineer.domain.delivery_disposition import (
     DeliveryDisposition,
@@ -59,6 +60,7 @@ class DeliveryResolutionKind(StrEnum):
     STATIC_QA_MISSING_ENTRY = "STATIC_QA_MISSING_ENTRY"
     SCHEDULE_RECOVERY_INPUT = "SCHEDULE_RECOVERY_INPUT"
     RETRY_REJECTED_VERIFIER_OUTPUT = "RETRY_REJECTED_VERIFIER_OUTPUT"
+    APPROVE_CODER_SCOPE = "APPROVE_CODER_SCOPE"
 
 
 class DeliveryProofMissing(StrEnum):
@@ -615,6 +617,9 @@ class DeliveryWaitInvestigation(DomainModel):
     verifier_pause: PausedInvocationProof | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    coder_scope_request: CoderScopeRequestEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     permitted_resolutions: tuple[DeliveryResolutionKind, ...] = ()
     missing: tuple[DeliveryProofMissing, ...] = ()
     local_stop_confirmation_available: StrictBool = Field(
@@ -641,6 +646,23 @@ class DeliveryWaitInvestigation(DomainModel):
             self.checkpoint_sequence,
         ):
             raise ValueError("engineering investigation changed its exact waiting facts")
+        scope_request = self.coder_scope_request
+        if (DeliveryResolutionKind.APPROVE_CODER_SCOPE in self.permitted_resolutions) and (
+            scope_request is None
+        ):
+            raise ValueError("Coder 范围批准需要原进度中的精确范围申请")
+        if scope_request is not None and (
+            facts.role is not AgentRole.CODER
+            or facts.classification != "ENGINEERING_AUTHORIZATION"
+            or scope_request.task_id != self.task_id
+            or scope_request.work_item_id != self.work_item_id
+            or scope_request.progress_artifact_id not in facts.evidence_ids
+            or scope_request.stalled_task_revision != self.task_revision
+            or self.task_revision != self.checkpoint_sequence + 1
+            or self.permitted_resolutions not in ((), (DeliveryResolutionKind.APPROVE_CODER_SCOPE,))
+            or self.retry_cause is not None
+        ):
+            raise ValueError("Coder 范围申请调查改变了原停滞续跑的精确事实")
         if self.provider_failure_code is not None and (
             facts.role is not AgentRole.CODER
             or self.invocation_start_sha256 is None
@@ -1099,9 +1121,28 @@ class DeliveryResolution(DomainModel):
     rejected_verifier_output: RejectedVerifierOutputEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    coder_scope_request: CoderScopeRequestEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_engineering_actor(self) -> Self:
+        if (self.resolution_kind is DeliveryResolutionKind.APPROVE_CODER_SCOPE) != (
+            self.coder_scope_request is not None
+        ):
+            raise ValueError("Coder 范围批准必须且只能绑定原精确范围申请")
+        if self.coder_scope_request is not None and (
+            self.authorization_source != "engineering_operator_decision"
+            or self.operator_principal is None
+            or self.engineering_admission is not None
+            or self.retry_failure is not None
+            or self.retry_cause is not None
+            or self.coder_scope_request.task_id != self.task_id
+            or self.coder_scope_request.work_item_id != self.work_item_id
+            or self.coder_scope_request.stalled_task_revision != self.task_revision
+            or self.task_revision != self.expected_checkpoint_sequence + 1
+        ):
+            raise ValueError("Coder 范围批准只能由工程责任人对原停滞续跑作精确决定")
         if (self.resolution_kind is DeliveryResolutionKind.SCHEDULE_RECOVERY_INPUT) != (
             self.authorization_reference is not None
             and self.recovery_input_schedule_sha256 is not None
@@ -1460,6 +1501,7 @@ class DeliveryWaitHandling(DomainModel):
                 or decision.knowledge_pause != proof.knowledge_pause
                 or decision.rejected_workspace_admission != proof.rejected_workspace_admission
                 or decision.rejected_verifier_output != proof.rejected_verifier_output
+                or decision.coder_scope_request != proof.coder_scope_request
                 or (
                     decision.task_id,
                     decision.work_item_id,

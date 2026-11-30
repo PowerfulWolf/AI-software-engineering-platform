@@ -54,7 +54,12 @@ from ai_software_engineer.knowledge.models import digest
 from ai_software_engineer.knowledge.store import KnowledgeRecordStore
 from ai_software_engineer.orchestration.state_machine import apply_event
 from ai_software_engineer.orchestration.steps import RoleRunBoundary
-from ai_software_engineer.store.mysql_repository import _decode_task, _encode, open_mysql_connection
+from ai_software_engineer.store.mysql_repository import (
+    _decode_event,
+    _decode_task,
+    _encode,
+    open_mysql_connection,
+)
 from ai_software_engineer.work_queue.claim_snapshot import (
     OriginalClaimRecord,
     require_claim_snapshot,
@@ -2209,6 +2214,109 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
             raise QueueConflict("知识准备窗口请求改变了冻结工程范围")
         return evidence.next_timeout_seconds if evidence is not None else None
 
+    def _coder_scope_successor(
+        self,
+        cursor: DictCursor,
+        resolution: DeliveryResolution,
+        current: QueuedWorkItem,
+        disposition: DeliveryDisposition,
+        task: Task,
+        step: QueuedRoleStep,
+        now: datetime,
+    ) -> tuple[QueuedWorkItem, QueuedWorkItem]:
+        """Resume a stalled Coder continuation at its exact progress checkpoint.
+
+        The approved scope lives in a separate grant record; the Task, its intent,
+        attempts and work allowance are unchanged. The successor binds the current
+        revision so the ordinary continuation path re-dispatches the next Coder run.
+        """
+        from ai_software_engineer.orchestration.stalled_continuation import (
+            stalled_continuation_revision,
+        )
+
+        request = resolution.coder_scope_request
+        cursor.execute(
+            "SELECT payload_json FROM state_events WHERE task_id=%s ORDER BY revision",
+            (task.id,),
+        )
+        events = tuple(_decode_event(str(event["payload_json"])) for event in cursor.fetchall())
+        if (
+            request is None
+            or current.role is not AgentRole.CODER
+            or resolution.authorization_source != "engineering_operator_decision"
+            or resolution.operator_principal is None
+            or request.task_id != task.id
+            or request.work_item_id != current.id
+            or request.progress_artifact_id not in disposition.facts.evidence_ids
+            or request.stalled_task_revision != resolution.task_revision
+            or stalled_continuation_revision(
+                disposition,
+                item_attempt=current.attempt,
+                task_status=task.status,
+                task_attempts=task.attempts,
+                events=events,
+            )
+            != resolution.task_revision
+            or task.work_budget_exhausted
+        ):
+            raise QueueConflict("Coder 范围批准不属于当前精确的停滞续跑等待")
+        cursor.execute(
+            "SELECT id,task_id,payload_json,sha256 FROM work_queue_accepted_artifacts "
+            "WHERE task_id=%s FOR UPDATE",
+            (task.id,),
+        )
+        if not any(
+            record.work_item_id == current.id
+            and record.receipt.artifact_id == request.progress_artifact_id
+            and record.receipt.sha256 == request.progress_sha256
+            for record in (_decode(row, AcceptedRoleArtifact) for row in cursor.fetchall())
+        ):
+            raise QueueConflict("Coder 范围申请的原进度不是本工作项的已接纳产物")
+        identity = "work_" + resolution.resolution_sha256
+        next_item = QueuedWorkItem.model_validate(
+            {
+                **current.to_wire(),
+                "id": identity,
+                "checkpoint_sequence": resolution.task_revision,
+                "status": WorkItemStatus.READY,
+                "wait_reason": None,
+                "wait_disposition": None,
+                "available_at": None,
+                "parent_work_item_id": current.id,
+                "dispatch_sequence": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        boundary = RoleRunBoundary(
+            task.id,
+            current.role,
+            current.attempt,
+            resolution.task_revision,
+            resolution.expected_source_revision,
+        )
+        _put(
+            cursor,
+            "work_queue_steps",
+            identity,
+            task.id,
+            QueuedRoleStep(
+                work_item=next_item,
+                boundary=boundary,
+                allocation_sha256=step.allocation_sha256,
+            ),
+        )
+        next_item = self._enqueue_locked(cursor, next_item)
+        settled = current.model_copy(
+            update={
+                "status": WorkItemStatus.CLOSED,
+                "updated_at": now,
+                "wait_reason": None,
+                "wait_disposition": None,
+            }
+        )
+        return next_item, settled
+
     def resolve_wait(
         self,
         resolution: DeliveryResolution,
@@ -2273,12 +2381,17 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
                     or admission.capabilities != (EngineeringCapability.DELIVERY_WAIT_RESOLUTION,)
                 ):
                     raise QueueConflict("自动工程处理不符合原任务的精确冻结授权")
+            scope_approval = (
+                resolution.resolution_kind is DeliveryResolutionKind.APPROVE_CODER_SCOPE
+            )
             if (
                 task.status in {TaskStatus.BLOCKED, TaskStatus.FAILED, TaskStatus.DONE}
                 or task_intent_sha256(task) != resolution.expected_task_intent_sha256
                 or digest(task.to_wire()) != resolution.task_snapshot_sha256
                 or row["revision"] != resolution.task_revision
-                or resolution.task_revision != resolution.expected_checkpoint_sequence
+                # Only the stalled Coder continuation trails its own progress event.
+                or resolution.task_revision
+                != resolution.expected_checkpoint_sequence + (1 if scope_approval else 0)
                 or record_digest(step) != resolution.step_sha256
                 or step.boundary.source_revision != resolution.expected_source_revision
             ):
@@ -2290,7 +2403,11 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
             )
             if cursor.fetchone() is not None:
                 raise QueueLeaseLost("a live claim prevents engineering wait resolution")
-            if resolution.resolution_kind in {
+            if scope_approval:
+                next_item, settled = self._coder_scope_successor(
+                    cursor, resolution, current, disposition, task, step, now
+                )
+            elif resolution.resolution_kind in {
                 DeliveryResolutionKind.RETRY_FROM_CHECKPOINT,
                 DeliveryResolutionKind.REVERIFY_CANDIDATE,
                 DeliveryResolutionKind.RETRY_VERIFIER_PREPARATION,

@@ -18,10 +18,19 @@ from ai_software_engineer.agents.fallback import ModelRouteAttemptStoreError, mo
 from ai_software_engineer.agents.models import AgentErrorCode, AgentRequest, AgentRunStatus
 from ai_software_engineer.artifacts import ArtifactStore, ArtifactStoreError, artifact_digest
 from ai_software_engineer.context import ContextStoreError
+from ai_software_engineer.domain.agent import AgentPermissions
 from ai_software_engineer.domain.artifact import (
+    CoderProgressArtifact,
     ImplementationReportArtifact,
     QaReportArtifact,
     classify_qa_failure,
+)
+from ai_software_engineer.domain.coder_scope import (
+    CoderScopeGrant,
+    CoderScopeRequestEvidence,
+    CoderScopeRequestRejected,
+    granted_coder_paths,
+    parse_coder_scope_request,
 )
 from ai_software_engineer.domain.continuation import task_intent_sha256
 from ai_software_engineer.domain.delivery_disposition import DeliveryResponsibility
@@ -59,6 +68,7 @@ from ai_software_engineer.domain.engineering_authority import (
 )
 from ai_software_engineer.domain.enums import (
     AgentRole,
+    NetworkAccess,
     QaFailureDisposition,
     QaReportStatus,
     TaskStatus,
@@ -79,6 +89,11 @@ from ai_software_engineer.git.mutation import (
     WorkspaceMutationInventory,
     capture_mutation_inventory,
 )
+from ai_software_engineer.git.policy import (
+    PathPolicyViolation,
+    WorkspacePolicy,
+    delivery_write_paths,
+)
 from ai_software_engineer.knowledge.assessment_rejection import read_rejected_assessment
 from ai_software_engineer.knowledge.invocation import read_paused_preparation
 from ai_software_engineer.knowledge.legacy_scope import require_delivery_requirement_scope
@@ -94,6 +109,10 @@ from ai_software_engineer.manager.candidate_test_entry_absence import (
     observe_accepted_candidate_test_entry_absence,
 )
 from ai_software_engineer.manager.capacity_input_reader import claimed_verifier_capacity
+from ai_software_engineer.manager.coder_scope_grants import (
+    put_coder_scope_grant,
+    read_coder_scope_grants,
+)
 from ai_software_engineer.manager.contained_unknown_budget import (
     ContainedUnknownBudgetSettlementService,
 )
@@ -159,6 +178,10 @@ from ai_software_engineer.orchestration.continuation_models import (
     ExecutionInterruptionReceipt,
 )
 from ai_software_engineer.orchestration.continuation_store import FileContinuationStore
+from ai_software_engineer.orchestration.stalled_continuation import (
+    is_stalled_continuation_wait,
+    stalled_continuation_revision,
+)
 from ai_software_engineer.recovery.bounded_input import complete_reapply_source_refs
 from ai_software_engineer.recovery.models import RecoveryRejected, RecoveryScope
 from ai_software_engineer.recovery.store import FileRecoveryStore
@@ -1146,6 +1169,7 @@ class DeliveryWaitService:
             DeliveryResolutionKind.RETRY_REJECTED_STATIC_QA_OUTPUT,
             DeliveryResolutionKind.RETRY_REJECTED_VERIFIER_OUTPUT,
             DeliveryResolutionKind.SCHEDULE_RECOVERY_INPUT,
+            DeliveryResolutionKind.APPROVE_CODER_SCOPE,
         }:
             raise DeliveryWaitRejected("此恢复必须由工程责任人作精确决定")
         item, step, task = self._current(command)
@@ -1383,10 +1407,29 @@ class DeliveryWaitService:
                         is DeliveryResolutionKind.RETRY_REJECTED_VERIFIER_OUTPUT
                         else None
                     ),
+                    coder_scope_request=(
+                        proof.coder_scope_request
+                        if command.resolution_kind is DeliveryResolutionKind.APPROVE_CODER_SCOPE
+                        else None
+                    ),
                 )
                 resolution = resolution.model_copy(
                     update={"resolution_sha256": resolution.recompute_sha256()}
                 )
+                if resolution.coder_scope_request is not None:
+                    # The grant is published before the decision and queue consumption, so
+                    # the resumed Coder can never run with the old permissions.
+                    put_coder_scope_grant(
+                        self.records,
+                        CoderScopeGrant.seal(
+                            task_id=task.id,
+                            task_intent_sha256=task_intent_sha256(task),
+                            request=resolution.coder_scope_request,
+                            approved_by=self.principal.operator_id,
+                            resolution_sha256=resolution.resolution_sha256,
+                            approved_at=command.submitted_at,
+                        ),
+                    )
                 sealed = self.records.put("wait-resolutions", key, resolution)
                 # Atomic queue consumption owns live-claim/Task fences and the new
                 # identity. Publication first makes an interrupted decision replayable.
@@ -1418,10 +1461,14 @@ class DeliveryWaitService:
             raise DeliveryWaitRejected("显示的工程等待已变化, 请刷新后重新调查")
         step = self.queue.step(item.id)
         task = self.repository.get(item.task_id)
+        current_revision = self.repository.current_revision(task.id)
+        if current_revision != facts.checkpoint_sequence and (
+            self._stalled_revision(item, task) != current_revision
+        ):
+            raise DeliveryWaitRejected("工程等待不再绑定当前非终态 Task checkpoint, 禁止修改旧事实")
         if (
             task.status in {TaskStatus.DONE, TaskStatus.BLOCKED, TaskStatus.FAILED}
             or task_intent_sha256(task) != facts.task_intent_sha256
-            or self.repository.current_revision(task.id) != facts.checkpoint_sequence
             or (
                 step.boundary.task_id,
                 step.boundary.source_revision,
@@ -1435,6 +1482,109 @@ class DeliveryWaitService:
         ):
             raise DeliveryWaitRejected("工程等待不再绑定当前非终态 Task checkpoint, 禁止修改旧事实")
         return item, step, task
+
+    def _stalled_revision(self, item: QueuedWorkItem, task: Task) -> int | None:
+        """The single revision a stalled Coder continuation wait may trail."""
+        return stalled_continuation_revision(
+            item.wait_disposition,
+            item_attempt=item.attempt,
+            task_status=task.status,
+            task_attempts=task.attempts,
+            events=self.repository.list_events(task.id),
+        )
+
+    def _coder_scope_proof(
+        self, item: QueuedWorkItem, step: QueuedRoleStep, task: Task
+    ) -> DeliveryWaitInvestigation | None:
+        """Expose the stalled Coder's exact scope request; never grant it here."""
+        disposition = item.wait_disposition
+        if not is_stalled_continuation_wait(disposition):
+            return None
+        assert disposition is not None
+        revision = self._stalled_revision(item, task)
+        if revision is None or revision != self.repository.current_revision(task.id):
+            return None
+        refusal = "停滞的开发续跑没有可核验的范围申请, 请改用更新执行基线或关闭需求。"
+        if self.artifacts is None or len(disposition.facts.evidence_ids) != 1:
+            return self._proof(item, step, task, missing=(), next_action=refusal)
+        (progress_id,) = disposition.facts.evidence_ids
+        try:
+            progress = self.artifacts.get(progress_id)
+        except ArtifactStoreError:
+            return self._proof(item, step, task, missing=(), next_action=refusal)
+        progress_sha256 = artifact_digest(progress) if progress is not None else None
+        if (
+            not isinstance(progress, CoderProgressArtifact)
+            or progress.task_id != task.id
+            or progress.source_revision != step.boundary.source_revision
+            or not any(
+                record.work_item_id == item.id
+                and record.receipt.artifact_id == progress.artifact_id
+                and record.receipt.sha256 == progress_sha256
+                for record in self.queue.accepted(task.id)
+            )
+        ):
+            return self._proof(item, step, task, missing=(), next_action=refusal)
+        try:
+            requested, reason = parse_coder_scope_request(progress.content.next_actions)
+        except CoderScopeRequestRejected as error:
+            return self._proof(item, step, task, missing=(), next_action=str(error))
+        constraints = task.constraints
+        allowed = (*(constraints.allowed_paths if constraints else ()),)
+        granted = granted_coder_paths(
+            read_coder_scope_grants(self.records),
+            task_id=task.id,
+            task_intent_sha256=task_intent_sha256(task),
+        )
+        policy = WorkspacePolicy(
+            task.repository,
+            AgentPermissions(
+                read_paths=("**",),
+                write_paths=delivery_write_paths((*allowed, *granted)),
+                commands=(),
+                network=NetworkAccess.NONE,
+            ),
+            denied_paths=constraints.denied_paths if constraints else (),
+        )
+        missing_paths: list[str] = []
+        for path in requested:
+            try:
+                policy.authorize_write(path)
+            except PathPolicyViolation as error:
+                if str(error).endswith(f"path is not allowed: {path}"):
+                    missing_paths.append(path)
+                    continue
+                return self._proof(
+                    item, step, task, missing=(), next_action=f"范围申请包含禁止写入的路径: {path}"
+                )
+        if not missing_paths:
+            return self._proof(item, step, task, missing=(), next_action=refusal)
+        evidence = CoderScopeRequestEvidence(
+            task_id=task.id,
+            work_item_id=item.id,
+            progress_artifact_id=progress.artifact_id,
+            progress_sha256=progress_sha256,
+            progress_checkpoint_sequence=progress.content.checkpoint_sequence,
+            requested_paths=tuple(missing_paths),
+            reason=reason,
+            stalled_task_revision=revision,
+        )
+        return self._proof(
+            item,
+            step,
+            task,
+            missing=(),
+            permitted=(DeliveryResolutionKind.APPROVE_CODER_SCOPE,),
+            coder_scope_request=evidence,
+            next_action=(
+                "Coder 连续多轮没有进展, 并申请增加以下文件的写入范围: "
+                + ", ".join(missing_paths)
+                + (f" (理由: {reason[:300]})" if reason else "")
+                + "。工程负责人批准后, 原 Task、计划和已完成进度保持不变, "
+                "仅为本 Task 追加这些精确文件的写入权限, 并从原进度继续开发; "
+                "不消耗额外执行轮次。"
+            ),
+        )
 
     def _reject_baseline_pause(self, work_item_id: str) -> None:
         disposition = self.queue.get(work_item_id).wait_disposition
@@ -1584,6 +1734,9 @@ class DeliveryWaitService:
         guard: WorkerExecutionGuard | None = None,
     ) -> DeliveryWaitInvestigation:
         assert item.wait_disposition is not None
+        scope_proof = self._coder_scope_proof(item, step, task)
+        if scope_proof is not None:
+            return scope_proof
         missing: list[DeliveryProofMissing] = []
         permitted: tuple[DeliveryResolutionKind, ...] = ()
         start, outcome = self._invocation(item, step)
@@ -2909,6 +3062,8 @@ class DeliveryWaitService:
         rejected_verifier_output: RejectedVerifierOutputEvidence | None = None,
         observed_stop: ExecutionCaptureStop | None = None,
         local_stop_confirmation_available: bool = False,
+        coder_scope_request: CoderScopeRequestEvidence | None = None,
+        next_action: str | None = None,
     ) -> DeliveryWaitInvestigation:
         assert item.wait_disposition is not None
         preflight_detail_action = (
@@ -3014,7 +3169,9 @@ class DeliveryWaitService:
             permitted_resolutions=permitted,
             missing=missing,
             local_stop_confirmation_available=local_stop_confirmation_available,
-            next_action=(
+            coder_scope_request=coder_scope_request,
+            next_action=next_action
+            or (
                 _static_qa_next_action(static_qa_observation)
                 if permitted == (DeliveryResolutionKind.STATIC_QA_MISSING_ENTRY,)
                 else "已核验原独立验收的输出被平台契约拒绝, 执行已停止, 没有被接纳的产物, "

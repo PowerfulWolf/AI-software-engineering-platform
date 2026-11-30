@@ -3,7 +3,7 @@
 import hashlib
 import json
 import os
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -241,8 +241,10 @@ class RuntimeSession:
         invocation_control: AgentInvocationControl | None = None,
         coder_execution_inputs: CoderExecutionInputResolver | None = None,
         verification_reservation: VerificationReservation | None = None,
+        coder_scope_floor: Callable[[Task], int | None] | None = None,
     ) -> None:
         self._config = config
+        self._coder_scope_floor = coder_scope_floor
         self._context_builder = context_builder
         self._transition_gate = transition_gate
         self._human_action_recorder = human_action_recorder
@@ -373,6 +375,7 @@ class RuntimeSession:
             invocation_control=self._invocation_control,
             coder_execution_inputs=self._coder_execution_inputs,
             verification_reservation=self._verification_reservation,
+            coder_scope_floor=self._coder_scope_floor,
         )
         return RuntimeRunResult(case_id=selected_case, result=runner.run_task(task.id))
 

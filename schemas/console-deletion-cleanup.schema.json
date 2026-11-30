@@ -4074,6 +4074,17 @@
             }
           ],
           "default": null
+        },
+        "coder_scope_request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoderScopeRequestEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
         }
       },
       "required": [
@@ -4892,7 +4903,8 @@
         "RETRY_REJECTED_STATIC_QA_OUTPUT",
         "STATIC_QA_MISSING_ENTRY",
         "SCHEDULE_RECOVERY_INPUT",
-        "RETRY_REJECTED_VERIFIER_OUTPUT"
+        "RETRY_REJECTED_VERIFIER_OUTPUT",
+        "APPROVE_CODER_SCOPE"
       ],
       "title": "DeliveryResolutionKind",
       "type": "string"
@@ -5595,6 +5607,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/PausedInvocationProof"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "coder_scope_request": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/CoderScopeRequestEvidence"
             },
             {
               "type": "null"
@@ -16936,6 +16959,82 @@
         "files"
       ],
       "title": "WorkspaceMutationInventory",
+      "type": "object"
+    },
+    "CoderScopeRequestEvidence": {
+      "additionalProperties": false,
+      "description": "Collector-observed request from one accepted Coder progress checkpoint.",
+      "properties": {
+        "kind": {
+          "const": "coder_scope_request",
+          "default": "coder_scope_request",
+          "title": "Kind",
+          "type": "string"
+        },
+        "schema_version": {
+          "const": "v1",
+          "default": "v1",
+          "title": "Schema Version",
+          "type": "string"
+        },
+        "task_id": {
+          "pattern": "^task_[a-z0-9][a-z0-9_-]{2,63}$",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "work_item_id": {
+          "minLength": 1,
+          "title": "Work Item Id",
+          "type": "string"
+        },
+        "progress_artifact_id": {
+          "pattern": "^art_[a-z0-9][a-z0-9_-]{2,63}$",
+          "title": "Progress Artifact Id",
+          "type": "string"
+        },
+        "progress_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Progress Sha256",
+          "type": "string"
+        },
+        "progress_checkpoint_sequence": {
+          "minimum": 1,
+          "title": "Progress Checkpoint Sequence",
+          "type": "integer"
+        },
+        "requested_paths": {
+          "items": {
+            "maxLength": 300,
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 8,
+          "minItems": 1,
+          "title": "Requested Paths",
+          "type": "array"
+        },
+        "reason": {
+          "default": "",
+          "maxLength": 1000,
+          "title": "Reason",
+          "type": "string"
+        },
+        "stalled_task_revision": {
+          "minimum": 1,
+          "title": "Stalled Task Revision",
+          "type": "integer"
+        }
+      },
+      "required": [
+        "task_id",
+        "work_item_id",
+        "progress_artifact_id",
+        "progress_sha256",
+        "progress_checkpoint_sequence",
+        "requested_paths",
+        "stalled_task_revision"
+      ],
+      "title": "CoderScopeRequestEvidence",
       "type": "object"
     }
   },
