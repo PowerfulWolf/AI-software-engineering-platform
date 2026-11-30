@@ -13,4 +13,4 @@ def test_aggregate_body_bound_covers_schema_regeneration_with_large_modules() ->
 
 def test_continuation_record_can_hold_an_escaped_full_capture() -> None:
     # JSON escaping of schema text adds ~11%; leave room for the bounded patch too.
-    assert MAX_CONTINUATION_RECORD_BYTES >= int(MAX_MUTATION_BODY_BYTES * 1.5) + MAX_CAPTURE_BYTES
+    assert int(MAX_MUTATION_BODY_BYTES * 1.5) + MAX_CAPTURE_BYTES <= MAX_CONTINUATION_RECORD_BYTES
