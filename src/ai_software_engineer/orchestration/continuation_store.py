@@ -3,7 +3,9 @@
 import json
 import os
 import stat
+import threading
 import uuid
+from collections import OrderedDict
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
@@ -40,6 +42,53 @@ type _Record = (
     | ExecutionCaptureStop
     | NativeExecutionObservation
 )
+
+
+class _VerifiedRecordCache:
+    """Process-wide LRU of already verified immutable continuation records.
+
+    Records are written once and never rewritten. A hit requires the same file
+    identity, size, mtime and ctime as the verified read, so any replacement or
+    rewrite is read and verified again. Without it, every Console poll re-parsed
+    and re-hashed every multi-megabyte receipt and starved delivery execution.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self._max_bytes = max_bytes
+        self._entries: OrderedDict[tuple[object, ...], tuple[object, int]] = OrderedDict()
+        self._bytes = 0
+        self._lock = threading.Lock()
+
+    def get(self, key: tuple[object, ...]) -> object | None:
+        with self._lock:
+            entry = self._entries.get(key)
+            return None if entry is None else entry[0]
+
+    def touch(self, key: tuple[object, ...]) -> None:
+        with self._lock:
+            if key in self._entries:
+                self._entries.move_to_end(key)
+
+    def put(self, key: tuple[object, ...], record: object, size: int) -> None:
+        if size > self._max_bytes:
+            return
+        with self._lock:
+            previous = self._entries.pop(key, None)
+            if previous is not None:
+                self._bytes -= previous[1]
+            self._entries[key] = (record, size)
+            self._bytes += size
+            while self._bytes > self._max_bytes and self._entries:
+                _, (_, dropped) = self._entries.popitem(last=False)
+                self._bytes -= dropped
+
+    def clear(self) -> None:
+        with self._lock:
+            self._entries.clear()
+            self._bytes = 0
+
+
+_RECORD_CACHE = _VerifiedRecordCache(max_bytes=256 * 1024 * 1024)
 
 
 def _unique_object(pairs: list[tuple[str, object]]) -> dict[str, object]:
@@ -445,6 +494,20 @@ class FileContinuationStore:
                     or before.st_size > MAX_CONTINUATION_RECORD_BYTES
                 ):
                     raise ContinuationRejected("continuation record is not private bounded data")
+                cache_key = (
+                    model,
+                    before.st_dev,
+                    before.st_ino,
+                    before.st_size,
+                    before.st_mtime_ns,
+                    before.st_ctime_ns,
+                )
+                cached = _RECORD_CACHE.get(cache_key)
+                if cached is not None:
+                    named = os.stat(name, dir_fd=directory, follow_symlinks=False)
+                    if _identity(named) == _identity(before):
+                        _RECORD_CACHE.touch(cache_key)
+                        return cast(R, cached)
                 with os.fdopen(descriptor, "rb", closefd=False) as stream:
                     content = stream.read(MAX_CONTINUATION_RECORD_BYTES + 1)
                 after = os.fstat(descriptor)
@@ -464,6 +527,7 @@ class FileContinuationStore:
                     raise ContinuationRejected("continuation envelope integrity mismatch")
                 record = model.model_validate(decoded["record"])
                 record.validate_integrity()
+                _RECORD_CACHE.put(cache_key, record, before.st_size)
                 return cast(R, record)
             except (OSError, ValueError) as error:
                 raise ContinuationRejected("cannot decode trusted continuation record") from error

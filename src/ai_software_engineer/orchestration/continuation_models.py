@@ -5,6 +5,7 @@ candidate. Admission is a policy decision; the service must resolve its current
 stop, mutation, budget and owner-fenced queue facts before publishing it.
 """
 
+import weakref
 from typing import Annotated, Literal, Self
 
 from pydantic import AwareDatetime, ConfigDict, Field, StrictBool, StrictInt, model_validator
@@ -30,6 +31,22 @@ from ai_software_engineer.manager.delivery_checkpoint import DeliveryId
 from ai_software_engineer.orchestration.continuation_capture import CapturedMutations
 from ai_software_engineer.recovery.models import AbsolutePath, CapturedChanges, RelativePath, digest
 from ai_software_engineer.work_queue.models import QueueClaim, WorkItemId
+
+# Instances whose frozen fields were already verified, keyed by object identity.
+# A model_copy (even with the same values) is a new object and is verified again;
+# this only avoids re-hashing the same multi-megabyte record on every read.
+_VERIFIED: dict[int, int] = {}
+
+
+def _already_verified(record: object) -> bool:
+    return _VERIFIED.get(id(record)) == id(record.__dict__)
+
+
+def _mark_verified(record: object) -> None:
+    key = id(record)
+    if key not in _VERIFIED:
+        weakref.finalize(record, _VERIFIED.pop, key, None)
+    _VERIFIED[key] = id(record.__dict__)
 
 
 class ContinuationRejected(InterruptionAdmissionRejected):
@@ -293,12 +310,15 @@ class ExecutionInterruptionReceipt(DomainModel):
         return digest(self.model_dump(mode="json", exclude_none=True, exclude={"receipt_sha256"}))
 
     def validate_integrity(self) -> None:
+        if _already_verified(self):
+            return
         try:
             type(self).model_validate(self.to_wire())
         except ValueError as error:
             raise ContinuationRejected("invalid interruption receipt structure") from error
         if self.receipt_sha256 != self.recompute_sha256():
             raise ContinuationRejected("interruption receipt digest mismatch")
+        _mark_verified(self)
 
 
 class ContinuationAdmission(DomainModel):
@@ -358,9 +378,12 @@ class ContinuationAdmission(DomainModel):
         return digest(self.model_dump(mode="json", exclude_none=True, exclude={"admission_sha256"}))
 
     def validate_integrity(self) -> None:
+        if _already_verified(self):
+            return
         try:
             type(self).model_validate(self.to_wire())
         except ValueError as error:
             raise ContinuationRejected("invalid continuation admission structure") from error
         if self.admission_sha256 != self.recompute_sha256():
             raise ContinuationRejected("continuation admission digest mismatch")
+        _mark_verified(self)
