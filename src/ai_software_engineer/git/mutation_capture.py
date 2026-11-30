@@ -18,8 +18,13 @@ RegularMode = Literal[0o644, 0o755]
 # multi-file change (because the same file can contribute two full bodies). A
 # legitimate candidate can exceed that while each individual file and patch
 # remain within their existing one-megabyte limits. Keep the per-file bound and
-# raise only the aggregate body budget to four megabytes.
-MAX_MUTATION_BODY_BYTES = 4 * MAX_CAPTURE_BYTES
+# raise only the aggregate body budget. Four megabytes was still too small for a
+# change that regenerates the large published schemas (each up to ~0.5 MB, counted
+# twice) together with a few large modules such as team_view/app.js: such a capture
+# failed and stranded a correct, half-finished Coder slice. Eight megabytes keeps
+# per-file and patch bounds unchanged; the continuation record bound below still
+# fails closed if the serialized record would not fit.
+MAX_MUTATION_BODY_BYTES = 8 * MAX_CAPTURE_BYTES
 
 
 @dataclass(frozen=True, slots=True)

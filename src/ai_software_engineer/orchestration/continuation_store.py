@@ -30,7 +30,9 @@ from ai_software_engineer.orchestration.native_observation import (
 from ai_software_engineer.recovery.models import canonical_bytes, digest
 from ai_software_engineer.redaction import source_inspection_scope
 
-MAX_CONTINUATION_RECORD_BYTES = 8_000_000
+# Must hold a JSON-escaped mutation capture of MAX_MUTATION_BODY_BYTES plus its
+# bounded patch and metadata; writes and reads above it still fail closed.
+MAX_CONTINUATION_RECORD_BYTES = 24_000_000
 type _Record = (
     ExecutionInterruptionReceipt
     | ContinuationAdmission
