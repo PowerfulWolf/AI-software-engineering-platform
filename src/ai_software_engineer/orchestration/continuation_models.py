@@ -387,3 +387,37 @@ class ContinuationAdmission(DomainModel):
         if self.admission_sha256 != self.recompute_sha256():
             raise ContinuationRejected("continuation admission digest mismatch")
         _mark_verified(self)
+
+
+class ContinuationAdmissionRetirement(DomainModel):
+    """Engineering proof that a one-use admission's replacement Run never started.
+
+    Its native execution never began: no capture start (which every adapter seals
+    before any model call or native process) and no stop, receipt or route result
+    exist for that Run. Retiring it frees the same interrupted draft for one new,
+    separately admitted replacement; the old admission file stays for audit.
+    """
+
+    kind: Literal["continuation_admission_retirement"] = "continuation_admission_retirement"
+    schema_version: Literal["v1"] = "v1"
+    task_id: TaskId
+    admission_sha256: StageSha256
+    retired_run_id: RunId
+    interrupted_run_id: RunId
+    retired_work_item_id: WorkItemId
+    resolution_sha256: StageSha256
+    reason: Literal["native_execution_never_started"] = "native_execution_never_started"
+    retired_at: AwareDatetime
+    retirement_sha256: StageSha256
+
+    @classmethod
+    def create(cls, **values: object) -> Self:
+        provisional = cls.model_validate({**values, "retirement_sha256": "0" * 64})
+        return provisional.model_copy(update={"retirement_sha256": provisional.recompute_sha256()})
+
+    def recompute_sha256(self) -> str:
+        return digest(self.model_dump(mode="json", exclude={"retirement_sha256"}))
+
+    def validate_integrity(self) -> None:
+        if self.retirement_sha256 != self.recompute_sha256():
+            raise ContinuationRejected("admission retirement digest mismatch")

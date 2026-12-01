@@ -10,6 +10,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import pytest
 
 from tests.mysql_safety import require_isolated_mysql_test_database, reset_mysql_test_facts
+from tests.process_reaper import reap_processes_under
 
 # Real signals, service supervisors, wall-clock windows and process inspection: these
 # files are reliable on their own but flaky under parallel load, so they run serially.
@@ -109,6 +110,30 @@ def isolated_mysql_facts(request: pytest.FixtureRequest) -> Iterator[None]:
         yield
     finally:
         reset_mysql_test_facts(dsn)
+
+
+# Modules that start detached service processes under their tmp_path.
+_PROCESS_SPAWNING_FILES = frozenset(
+    {
+        "tests/test_console_service_script.py",
+        "tests/test_release_script.py",
+        "tests/web_console/test_lifecycle.py",
+        "tests/web_console/test_fault_retirement.py",
+        "tests/manager/test_legacy_local_execution.py",
+    }
+)
+
+
+@pytest.fixture(autouse=True)
+def reap_test_service_processes(request: pytest.FixtureRequest) -> Iterator[None]:
+    path = request.node.path.relative_to(request.config.rootpath).as_posix()
+    if path not in _PROCESS_SPAWNING_FILES or "tmp_path" not in request.fixturenames:
+        yield
+        return
+    # Resolve during setup: pytest forbids requesting fixtures during teardown.
+    root = request.getfixturevalue("tmp_path")
+    yield
+    reap_processes_under(root)
 
 
 @pytest.fixture(autouse=True)

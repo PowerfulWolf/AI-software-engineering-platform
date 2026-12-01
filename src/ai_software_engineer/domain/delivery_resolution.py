@@ -35,6 +35,7 @@ from ai_software_engineer.domain.knowledge_preparation_pause import (
 from ai_software_engineer.domain.model import DomainModel, NonEmptyStr, ensure_unique
 from ai_software_engineer.domain.retry_policy import DeliveryRetryFailure
 from ai_software_engineer.domain.task import TaskId
+from ai_software_engineer.domain.uninvoked_coder import UninvokedCoderEvidence
 from ai_software_engineer.domain.workforce import ModelSelection, RoleAssignment, TaskLease
 from ai_software_engineer.domain.workspace_admission_contract import (
     WorkspaceAdmissionAdapterContract,
@@ -61,6 +62,7 @@ class DeliveryResolutionKind(StrEnum):
     SCHEDULE_RECOVERY_INPUT = "SCHEDULE_RECOVERY_INPUT"
     RETRY_REJECTED_VERIFIER_OUTPUT = "RETRY_REJECTED_VERIFIER_OUTPUT"
     APPROVE_CODER_SCOPE = "APPROVE_CODER_SCOPE"
+    RETRY_UNINVOKED_CODER = "RETRY_UNINVOKED_CODER"
 
 
 class DeliveryProofMissing(StrEnum):
@@ -620,6 +622,9 @@ class DeliveryWaitInvestigation(DomainModel):
     coder_scope_request: CoderScopeRequestEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    uninvoked_coder: UninvokedCoderEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     permitted_resolutions: tuple[DeliveryResolutionKind, ...] = ()
     missing: tuple[DeliveryProofMissing, ...] = ()
     local_stop_confirmation_available: StrictBool = Field(
@@ -663,6 +668,26 @@ class DeliveryWaitInvestigation(DomainModel):
             or self.retry_cause is not None
         ):
             raise ValueError("Coder 范围申请调查改变了原停滞续跑的精确事实")
+        uninvoked = self.uninvoked_coder
+        if (DeliveryResolutionKind.RETRY_UNINVOKED_CODER in self.permitted_resolutions) and (
+            uninvoked is None
+        ):
+            raise ValueError("Coder 未启动重领需要精确的未启动证明")
+        if uninvoked is not None and (
+            facts.role is not AgentRole.CODER
+            or facts.classification != "EXECUTION_UNCERTAIN"
+            or uninvoked.task_id != self.task_id
+            or uninvoked.work_item_id != self.work_item_id
+            or uninvoked.checkpoint_sequence != self.checkpoint_sequence
+            or uninvoked.source_revision != self.source_revision
+            or uninvoked.invocation_start_sha256 != self.invocation_start_sha256
+            or uninvoked.run_id != self.original_run_id
+            or self.invocation_outcome_sha256 is not None
+            or self.task_revision != self.checkpoint_sequence
+            or self.permitted_resolutions
+            not in ((), (DeliveryResolutionKind.RETRY_UNINVOKED_CODER,))
+        ):
+            raise ValueError("Coder 未启动调查改变了原调用的精确事实")
         if self.provider_failure_code is not None and (
             facts.role is not AgentRole.CODER
             or self.invocation_start_sha256 is None
@@ -1124,6 +1149,9 @@ class DeliveryResolution(DomainModel):
     coder_scope_request: CoderScopeRequestEvidence | None = Field(
         default=None, exclude_if=lambda value: value is None
     )
+    uninvoked_coder: UninvokedCoderEvidence | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
 
     @model_validator(mode="after")
     def require_engineering_actor(self) -> Self:
@@ -1143,6 +1171,22 @@ class DeliveryResolution(DomainModel):
             or self.task_revision != self.expected_checkpoint_sequence + 1
         ):
             raise ValueError("Coder 范围批准只能由工程责任人对原停滞续跑作精确决定")
+        if (self.resolution_kind is DeliveryResolutionKind.RETRY_UNINVOKED_CODER) != (
+            self.uninvoked_coder is not None
+        ):
+            raise ValueError("Coder 未启动重领必须且只能绑定原未启动证明")
+        if self.uninvoked_coder is not None and (
+            self.authorization_source != "engineering_operator_decision"
+            or self.operator_principal is None
+            or self.engineering_admission is not None
+            or self.retry_failure is not None
+            or self.retry_cause is not None
+            or self.uninvoked_coder.task_id != self.task_id
+            or self.uninvoked_coder.work_item_id != self.work_item_id
+            or self.uninvoked_coder.checkpoint_sequence != self.expected_checkpoint_sequence
+            or self.task_revision != self.expected_checkpoint_sequence
+        ):
+            raise ValueError("Coder 未启动重领只能由工程责任人对原调用作精确决定")
         if (self.resolution_kind is DeliveryResolutionKind.SCHEDULE_RECOVERY_INPUT) != (
             self.authorization_reference is not None
             and self.recovery_input_schedule_sha256 is not None
@@ -1502,6 +1546,7 @@ class DeliveryWaitHandling(DomainModel):
                 or decision.rejected_workspace_admission != proof.rejected_workspace_admission
                 or decision.rejected_verifier_output != proof.rejected_verifier_output
                 or decision.coder_scope_request != proof.coder_scope_request
+                or decision.uninvoked_coder != proof.uninvoked_coder
                 or (
                     decision.task_id,
                     decision.work_item_id,

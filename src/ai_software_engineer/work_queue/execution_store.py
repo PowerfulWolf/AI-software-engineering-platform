@@ -2317,6 +2317,98 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
         )
         return next_item, settled
 
+    def _uninvoked_coder_successor(
+        self,
+        cursor: DictCursor,
+        resolution: DeliveryResolution,
+        current: QueuedWorkItem,
+        disposition: DeliveryDisposition,
+        task: Task,
+        step: QueuedRoleStep,
+        now: datetime,
+    ) -> tuple[QueuedWorkItem, QueuedWorkItem]:
+        """Re-claim a Coder whose started invocation provably never reached its model.
+
+        Same attempt, checkpoint and parent: nothing ran, so no allowance is spent
+        and the interrupted draft keeps its exact predecessor. A new identity gives
+        the replacement its own claim, lease and invocation records.
+        """
+        evidence = resolution.uninvoked_coder
+        if (
+            evidence is None
+            or current.role is not AgentRole.CODER
+            or disposition.facts.classification != "EXECUTION_UNCERTAIN"
+            or resolution.authorization_source != "engineering_operator_decision"
+            or resolution.operator_principal is None
+            or task.status is not TaskStatus.IMPLEMENTING
+            or evidence.task_id != task.id
+            or evidence.work_item_id != current.id
+            or evidence.attempt != current.attempt
+            or current.attempt != task.attempts
+            or evidence.checkpoint_sequence != current.checkpoint_sequence
+            or evidence.parent_work_item_id != current.parent_work_item_id
+            or evidence.source_revision != step.boundary.source_revision
+        ):
+            raise QueueConflict("Coder 未启动重领不属于当前精确的不确定执行等待")
+        cursor.execute(
+            "SELECT id,task_id,payload_json,sha256 FROM work_queue_accepted_artifacts "
+            "WHERE task_id=%s FOR UPDATE",
+            (task.id,),
+        )
+        if any(
+            record.work_item_id == current.id
+            for record in (_decode(row, AcceptedRoleArtifact) for row in cursor.fetchall())
+        ):
+            raise QueueConflict("原 Coder 工作项已有接纳产出, 不能按未启动重领")
+        cursor.execute(
+            "SELECT sequence FROM work_queue_events WHERE work_item_id=%s "
+            "AND event_type='COMPLETED' LIMIT 1 FOR UPDATE",
+            (current.id,),
+        )
+        if cursor.fetchone() is not None:
+            raise QueueConflict("原 Coder 工作项已完成推进, 不能按未启动重领")
+        cursor.execute(
+            "SELECT lease_id FROM work_queue_claims WHERE task_id=%s AND state='ACTIVE' FOR UPDATE",
+            (task.id,),
+        )
+        if cursor.fetchone() is not None:
+            raise QueueConflict("原任务仍有活跃领取, 不能重领未启动的 Coder")
+        identity = "work_" + resolution.resolution_sha256
+        next_item = QueuedWorkItem.model_validate(
+            {
+                **current.to_wire(),
+                "id": identity,
+                "status": WorkItemStatus.READY,
+                "wait_reason": None,
+                "wait_disposition": None,
+                "available_at": None,
+                "dispatch_sequence": 0,
+                "created_at": now,
+                "updated_at": now,
+            }
+        )
+        _put(
+            cursor,
+            "work_queue_steps",
+            identity,
+            task.id,
+            QueuedRoleStep(
+                work_item=next_item,
+                boundary=step.boundary,
+                allocation_sha256=step.allocation_sha256,
+            ),
+        )
+        next_item = self._enqueue_locked(cursor, next_item)
+        settled = current.model_copy(
+            update={
+                "status": WorkItemStatus.CLOSED,
+                "updated_at": now,
+                "wait_reason": None,
+                "wait_disposition": None,
+            }
+        )
+        return next_item, settled
+
     def resolve_wait(
         self,
         resolution: DeliveryResolution,
@@ -2405,6 +2497,10 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
                 raise QueueLeaseLost("a live claim prevents engineering wait resolution")
             if scope_approval:
                 next_item, settled = self._coder_scope_successor(
+                    cursor, resolution, current, disposition, task, step, now
+                )
+            elif resolution.resolution_kind is DeliveryResolutionKind.RETRY_UNINVOKED_CODER:
+                next_item, settled = self._uninvoked_coder_successor(
                     cursor, resolution, current, disposition, task, step, now
                 )
             elif resolution.resolution_kind in {

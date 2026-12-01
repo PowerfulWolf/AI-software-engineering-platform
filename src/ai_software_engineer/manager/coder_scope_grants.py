@@ -57,6 +57,18 @@ def task_coder_scope_paths(state_root: Path, task: Task) -> tuple[str, ...]:
     )
 
 
+def effective_coder_allowed_paths(state_root: Path, task: Task) -> tuple[str, ...]:
+    """The single source of a Coder's write scope: frozen paths plus exact grants.
+
+    Runtime permissions are compiled from this, and every recovery check compares
+    a recorded run's permissions against it, so an approved scope can never be
+    accepted in one place and refused in another.
+    """
+    allowed = task.constraints.allowed_paths if task.constraints is not None else ()
+    granted = task_coder_scope_paths(state_root, task)
+    return (*allowed, *(path for path in granted if path not in allowed))
+
+
 def task_coder_scope_floor(state_root: Path, task: Task) -> int | None:
     store = _store(state_root)
     if store is None:
@@ -70,6 +82,7 @@ def task_coder_scope_floor(state_root: Path, task: Task) -> int | None:
 
 __all__ = [
     "GRANT_STORE_DIRECTORY",
+    "effective_coder_allowed_paths",
     "put_coder_scope_grant",
     "read_coder_scope_grants",
     "task_coder_scope_floor",

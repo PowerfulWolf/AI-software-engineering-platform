@@ -442,6 +442,12 @@ def task_state_directories(sidecar: Path, expected: StateDeletionScope) -> tuple
                     else (f"admission-{admission.new_request.run_id}.json")
                 )
                 validated[name] = admission
+            for retirement in records.admission_retirements():
+                retired = records.admission_for_run(retirement.retired_run_id)
+                if retired is None:
+                    raise ValueError("continuation retirement lost its admission")
+                validated[f"admission-{retirement.retired_run_id}.json"] = retired
+                validated[f"retired-admission-{retirement.retired_run_id}.json"] = retirement
             for path in continuation.glob("capture-start-*.json"):
                 start = records.capture_start(path.stem.removeprefix("capture-start-"))
                 if start.claim.work_item.repository_scopes != (expected.repository_root,):

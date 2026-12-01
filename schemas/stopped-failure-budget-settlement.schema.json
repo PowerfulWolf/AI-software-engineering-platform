@@ -700,7 +700,8 @@
         "STATIC_QA_MISSING_ENTRY",
         "SCHEDULE_RECOVERY_INPUT",
         "RETRY_REJECTED_VERIFIER_OUTPUT",
-        "APPROVE_CODER_SCOPE"
+        "APPROVE_CODER_SCOPE",
+        "RETRY_UNINVOKED_CODER"
       ],
       "title": "DeliveryResolutionKind",
       "type": "string"
@@ -1141,6 +1142,17 @@
           "anyOf": [
             {
               "$ref": "#/$defs/CoderScopeRequestEvidence"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
+        "uninvoked_coder": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/UninvokedCoderEvidence"
             },
             {
               "type": "null"
@@ -5170,6 +5182,96 @@
         }
       },
       "title": "TransientRetryPolicy",
+      "type": "object"
+    },
+    "UninvokedCoderEvidence": {
+      "additionalProperties": false,
+      "properties": {
+        "task_id": {
+          "pattern": "^task_[a-z0-9][a-z0-9_-]{2,63}$",
+          "title": "Task Id",
+          "type": "string"
+        },
+        "work_item_id": {
+          "minLength": 1,
+          "title": "Work Item Id",
+          "type": "string"
+        },
+        "run_id": {
+          "pattern": "^run_[a-z0-9][a-z0-9_-]{2,63}$",
+          "title": "Run Id",
+          "type": "string"
+        },
+        "invocation_start_sha256": {
+          "pattern": "^[a-f0-9]{64}$",
+          "title": "Invocation Start Sha256",
+          "type": "string"
+        },
+        "attempt": {
+          "minimum": 1,
+          "title": "Attempt",
+          "type": "integer"
+        },
+        "checkpoint_sequence": {
+          "minimum": 0,
+          "title": "Checkpoint Sequence",
+          "type": "integer"
+        },
+        "source_revision": {
+          "minLength": 1,
+          "title": "Source Revision",
+          "type": "string"
+        },
+        "parent_work_item_id": {
+          "anyOf": [
+            {
+              "minLength": 1,
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Parent Work Item Id"
+        },
+        "admission_sha256": {
+          "anyOf": [
+            {
+              "pattern": "^[a-f0-9]{64}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Admission Sha256"
+        },
+        "interrupted_run_id": {
+          "anyOf": [
+            {
+              "pattern": "^run_[a-z0-9][a-z0-9_-]{2,63}$",
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "title": "Interrupted Run Id"
+        }
+      },
+      "required": [
+        "task_id",
+        "work_item_id",
+        "run_id",
+        "invocation_start_sha256",
+        "attempt",
+        "checkpoint_sequence",
+        "source_revision"
+      ],
+      "title": "UninvokedCoderEvidence",
       "type": "object"
     },
     "VerificationRetryEvidence": {

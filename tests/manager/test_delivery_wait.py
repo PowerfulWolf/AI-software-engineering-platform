@@ -2578,3 +2578,53 @@ def test_coder_capacity_checkpoint_drift_does_not_present_unrelated_verifier_wai
     assert proof.permitted_resolutions == ()
     assert "已授权注册执行能力" not in proof.next_action
     assert "工程证明尚不完整" in proof.next_action
+
+
+def test_started_coder_without_capture_start_offers_exact_uninvoked_retry(
+    native: Fixture, tmp_path: Path
+) -> None:
+    queue = WaitQueue(native)
+    start = seal_start(native, queue, tmp_path)
+    parent = tmp_path / "continuations"
+    parent.mkdir(mode=0o700)
+    FileContinuationStore.initialize(parent / native.task.id, task_id=native.task.id)
+    entry = service(native, queue, tmp_path)
+    proof = entry.inspect(queue.command())
+    assert proof.permitted_resolutions == (DeliveryResolutionKind.RETRY_UNINVOKED_CODER,)
+    assert not proof.missing
+    evidence = proof.uninvoked_coder
+    assert evidence is not None and evidence.run_id == start.request.run_id
+    assert evidence.admission_sha256 is None
+    resolution = entry.resolve(
+        ResolveDeliveryWait.model_validate(
+            {
+                **queue.command().to_wire(),
+                "proof_sha256": proof.proof_sha256,
+                "resolution_kind": DeliveryResolutionKind.RETRY_UNINVOKED_CODER,
+                "submitted_at": proof.inspected_at + timedelta(seconds=1),
+            }
+        )
+    )
+    assert queue.consumed == [resolution]
+    assert resolution.uninvoked_coder == evidence
+
+
+def test_started_coder_with_capture_start_is_never_called_uninvoked(
+    native: Fixture, tmp_path: Path
+) -> None:
+    queue = WaitQueue(native)
+    seal_start(native, queue, tmp_path)
+    continuation = native.service()
+    assert continuation.started(native.request, native.worktree.path) is not None
+    parent = tmp_path / "continuations"
+    parent.mkdir(mode=0o700)
+    target = parent / native.task.id
+    FileContinuationStore.initialize(target, task_id=native.task.id)
+    copied = tuple(native.store_root.glob("capture-start-*.json"))
+    assert copied
+    for source in copied:
+        (target / source.name).write_bytes(source.read_bytes())
+        (target / source.name).chmod(0o600)
+    proof = service(native, queue, tmp_path).inspect(queue.command())
+    assert DeliveryResolutionKind.RETRY_UNINVOKED_CODER not in proof.permitted_resolutions
+    assert proof.uninvoked_coder is None

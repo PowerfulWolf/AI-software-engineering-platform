@@ -83,6 +83,7 @@ from ai_software_engineer.domain.native_verification import (
 )
 from ai_software_engineer.domain.retry_policy import TRANSIENT_CODES, DeliveryRetryFailure
 from ai_software_engineer.domain.task import Task
+from ai_software_engineer.domain.uninvoked_coder import UninvokedCoderEvidence
 from ai_software_engineer.git import GitWorkspaceError, GitWorktreeManager
 from ai_software_engineer.git.mutation import (
     MutationInventoryRejected,
@@ -172,6 +173,7 @@ from ai_software_engineer.orchestration.capture_reconciliation import CaptureSto
 from ai_software_engineer.orchestration.continuation import NativeCoderContinuation
 from ai_software_engineer.orchestration.continuation_capture import CapturedMutations
 from ai_software_engineer.orchestration.continuation_models import (
+    ContinuationAdmissionRetirement,
     ContinuationRecordMissing,
     ContinuationRejected,
     ExecutionCaptureStop,
@@ -1170,6 +1172,7 @@ class DeliveryWaitService:
             DeliveryResolutionKind.RETRY_REJECTED_VERIFIER_OUTPUT,
             DeliveryResolutionKind.SCHEDULE_RECOVERY_INPUT,
             DeliveryResolutionKind.APPROVE_CODER_SCOPE,
+            DeliveryResolutionKind.RETRY_UNINVOKED_CODER,
         }:
             raise DeliveryWaitRejected("此恢复必须由工程责任人作精确决定")
         item, step, task = self._current(command)
@@ -1412,6 +1415,11 @@ class DeliveryWaitService:
                         if command.resolution_kind is DeliveryResolutionKind.APPROVE_CODER_SCOPE
                         else None
                     ),
+                    uninvoked_coder=(
+                        proof.uninvoked_coder
+                        if command.resolution_kind is DeliveryResolutionKind.RETRY_UNINVOKED_CODER
+                        else None
+                    ),
                 )
                 resolution = resolution.model_copy(
                     update={"resolution_sha256": resolution.recompute_sha256()}
@@ -1429,6 +1437,24 @@ class DeliveryWaitService:
                             resolution_sha256=resolution.resolution_sha256,
                             approved_at=command.submitted_at,
                         ),
+                    )
+                uninvoked = resolution.uninvoked_coder
+                if uninvoked is not None and uninvoked.admission_sha256 is not None:
+                    # Free the interrupted draft for one new admitted replacement. The
+                    # store re-proves the Run never started before writing.
+                    assert uninvoked.interrupted_run_id is not None
+                    FileContinuationStore(
+                        self.sidecar_state / "continuations" / task.id, task_id=task.id
+                    ).put_admission_retirement(
+                        ContinuationAdmissionRetirement.create(
+                            task_id=task.id,
+                            admission_sha256=uninvoked.admission_sha256,
+                            retired_run_id=uninvoked.run_id,
+                            interrupted_run_id=uninvoked.interrupted_run_id,
+                            retired_work_item_id=uninvoked.work_item_id,
+                            resolution_sha256=resolution.resolution_sha256,
+                            retired_at=command.submitted_at,
+                        )
                     )
                 sealed = self.records.put("wait-resolutions", key, resolution)
                 # Atomic queue consumption owns live-claim/Task fences and the new
@@ -1482,6 +1508,74 @@ class DeliveryWaitService:
         ):
             raise DeliveryWaitRejected("工程等待不再绑定当前非终态 Task checkpoint, 禁止修改旧事实")
         return item, step, task
+
+    def _uninvoked_coder(
+        self,
+        item: QueuedWorkItem,
+        step: QueuedRoleStep,
+        task: Task,
+        start: DeliveryInvocationStart | None,
+        outcome: DeliveryInvocationOutcome | None,
+        receipt: ExecutionInterruptionReceipt | None,
+        guard: WorkerExecutionGuard | None,
+    ) -> UninvokedCoderEvidence | None:
+        """Prove the started Coder never reached its model; otherwise return None."""
+        disposition = item.wait_disposition
+        if (
+            guard is None
+            or disposition is None
+            or item.role is not AgentRole.CODER
+            or disposition.facts.classification != "EXECUTION_UNCERTAIN"
+            or task.status is not TaskStatus.IMPLEMENTING
+            or start is None
+            or outcome is not None
+            or receipt is not None
+            or start.work_item_id != item.id
+            or start.request.task_id != task.id
+            or start.request.role is not AgentRole.CODER
+            or start.request.attempt != item.attempt
+            or item.attempt != task.attempts
+            or start.checkpoint_sequence != step.boundary.checkpoint_sequence
+            or step.boundary.checkpoint_sequence != self.repository.current_revision(task.id)
+            or start.request.source_revision != step.boundary.source_revision
+        ):
+            return None
+        run_id = start.request.run_id
+        root = self.sidecar_state / "continuations" / task.id
+        # Only with the continuation policy does every Coder adapter seal a capture
+        # start before its first model call; without it, absence proves nothing.
+        if task.interruption_continuation_policy is None or not root.is_dir():
+            return None
+        if model_route_root(self.sidecar_state.parent).joinpath(run_id).exists():
+            return None
+        if any(record.work_item_id == item.id for record in self.queue.accepted(task.id)):
+            return None
+        store = FileContinuationStore(root, task_id=task.id)
+        for read in (store.capture_start, store.get_receipt):
+            try:
+                read(run_id)
+            except ContinuationRecordMissing:
+                continue
+            return None
+        admission = store.active_admission_for_run(run_id)
+        if admission is not None and (
+            admission.next_work_item_id != item.id
+            or admission.new_request.run_id != run_id
+            or admission.new_request.attempt != item.attempt
+        ):
+            return None
+        return UninvokedCoderEvidence(
+            task_id=task.id,
+            work_item_id=item.id,
+            run_id=run_id,
+            invocation_start_sha256=start.start_sha256,
+            attempt=item.attempt,
+            checkpoint_sequence=step.boundary.checkpoint_sequence,
+            source_revision=step.boundary.source_revision,
+            parent_work_item_id=item.parent_work_item_id,
+            admission_sha256=admission.admission_sha256 if admission else None,
+            interrupted_run_id=admission.interrupted_run_id if admission else None,
+        )
 
     def _stalled_revision(self, item: QueuedWorkItem, task: Task) -> int | None:
         """The single revision a stalled Coder continuation wait may trail."""
@@ -1741,6 +1835,22 @@ class DeliveryWaitService:
         permitted: tuple[DeliveryResolutionKind, ...] = ()
         start, outcome = self._invocation(item, step)
         receipt = self._receipt(task, start)
+        uninvoked = self._uninvoked_coder(item, step, task, start, outcome, receipt, guard)
+        if uninvoked is not None:
+            return self._proof(
+                item,
+                step,
+                task,
+                missing=(),
+                permitted=(DeliveryResolutionKind.RETRY_UNINVOKED_CODER,),
+                start=start,
+                uninvoked_coder=uninvoked,
+                next_action=(
+                    "已核验: 本轮开发已登记开始, 但在启动模型之前就中断了, 没有任何模型调用、"
+                    "改动采集或产出。工程负责人可决定用同一执行轮次重新领取原开发"
+                    "(不额外消耗轮次); 原中断草稿与全部历史保留, 新执行会重新核验工作区。"
+                ),
+            )
         if (
             item.role is AgentRole.QA
             and task.status is TaskStatus.QA
@@ -3063,6 +3173,7 @@ class DeliveryWaitService:
         observed_stop: ExecutionCaptureStop | None = None,
         local_stop_confirmation_available: bool = False,
         coder_scope_request: CoderScopeRequestEvidence | None = None,
+        uninvoked_coder: UninvokedCoderEvidence | None = None,
         next_action: str | None = None,
     ) -> DeliveryWaitInvestigation:
         assert item.wait_disposition is not None
@@ -3170,6 +3281,7 @@ class DeliveryWaitService:
             missing=missing,
             local_stop_confirmation_available=local_stop_confirmation_available,
             coder_scope_request=coder_scope_request,
+            uninvoked_coder=uninvoked_coder,
             next_action=next_action
             or (
                 _static_qa_next_action(static_qa_observation)

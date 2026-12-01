@@ -96,8 +96,8 @@ from ai_software_engineer.manager.baseline import (
     ProjectSpecBaseline,
 )
 from ai_software_engineer.manager.coder_scope_grants import (
+    effective_coder_allowed_paths,
     task_coder_scope_floor,
-    task_coder_scope_paths,
 )
 from ai_software_engineer.manager.delivery import (
     ApproveProductSpec,
@@ -3874,8 +3874,7 @@ def _agent_definitions(
     if state_root is not None:
         # Exact human-approved Coder scope grants extend only the runtime permission,
         # never the frozen Task constraints or its intent digest.
-        granted = task_coder_scope_paths(state_root, dispatch.task)
-        allowed_paths = (*allowed_paths, *(path for path in granted if path not in allowed_paths))
+        allowed_paths = effective_coder_allowed_paths(state_root, dispatch.task)
     definitions: dict[AgentRole, AgentDefinition] = {
         AgentRole.ORCHESTRATOR: AgentDefinition(
             id="agent_team_orchestrator",

@@ -31,7 +31,9 @@ from ai_software_engineer.domain.enums import QaReportStatus, ReviewVerdict
 from ai_software_engineer.domain.event import StateEvent
 from ai_software_engineer.domain.retry_policy import DeliveryRetryFailure
 from ai_software_engineer.git import GitWorktreeManager
+from ai_software_engineer.git.policy import delivery_write_paths
 from ai_software_engineer.knowledge.store import KnowledgeRecordStore
+from ai_software_engineer.manager.coder_scope_grants import effective_coder_allowed_paths
 from ai_software_engineer.manager.contained_unknown_budget import verify_settled_contained_unknown
 from ai_software_engineer.manager.delivery_checkpoint import (
     DeliveryStage,
@@ -476,7 +478,8 @@ class ContainedUnknownRecoverySourceReader:
                 or permissions.can_merge
                 or permissions.can_change_state
                 or task.constraints is None
-                or permissions.write_paths != task.constraints.allowed_paths
+                or permissions.write_paths
+                != delivery_write_paths(effective_coder_allowed_paths(root / "state", task))
                 or denied != task.constraints.denied_paths
             ):
                 raise ValueError("contained unknown Coder policy differs from approved Task")

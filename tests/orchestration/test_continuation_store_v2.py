@@ -1,11 +1,13 @@
 """Per-Run continuation receipts cannot lose history or admit alternative successors."""
 
 import json
+from datetime import UTC, datetime
 
 import pytest
 
 from ai_software_engineer.orchestration.continuation_models import (
     ContinuationAdmission,
+    ContinuationAdmissionRetirement,
     ContinuationConflict,
     ContinuationRejected,
     ExecutionInterruptionReceipt,
@@ -104,3 +106,59 @@ def test_self_consistent_envelope_cannot_change_mutation_body_digest(v2_fixture:
     path.write_text(json.dumps(envelope))
     with pytest.raises(ContinuationRejected):
         f.store.receipts_for_task(f.task.id)
+
+
+def _retirement(f: V2Fixture, admission: ContinuationAdmission) -> ContinuationAdmissionRetirement:
+    return ContinuationAdmissionRetirement.create(
+        task_id=f.task.id,
+        admission_sha256=admission.admission_sha256,
+        retired_run_id=admission.new_request.run_id,
+        interrupted_run_id=admission.interrupted_run_id,
+        retired_work_item_id=admission.next_work_item_id,
+        resolution_sha256="a" * 64,
+        retired_at=datetime(2026, 11, 30, tzinfo=UTC),
+    )
+
+
+def test_never_started_admission_is_retired_and_the_draft_readmitted_once(
+    v2_fixture: V2Fixture,
+) -> None:
+    f = v2_fixture
+    service = f.service()
+    f.interrupt(service)
+    assert f.reserve(service) == 2
+    f.activate(2)
+    assert f.service().prepare(f.request, f.worktree.path) is not None
+    admission = f.store.admission_for_run(f.request.run_id)
+    assert admission is not None
+    # The admitted Run never sealed a capture start: its model never ran.
+    f.store.put_admission_retirement(_retirement(f, admission))
+    assert f.store.admissions_for_task(f.task.id) == ()
+    assert f.store.active_admission_for_run(admission.new_request.run_id) is None
+    assert f.store.admission_for_run(admission.new_request.run_id) == admission  # audit kept
+    # A new claim of the same attempt may take the freed one-use admission.
+    retry_lease = "lease_native_2_retry"
+    f.request = f.request.model_copy(
+        update={"run_id": "run_v2_coder_retry", "context_manifest_id": "ctx_" + "f" * 64}
+    )
+    f.claim = f.claim.model_copy(
+        update={
+            "work_item": f.claim.work_item.model_copy(update={"id": "work_native_2_retry"}),
+            "assignment": f.claim.assignment.model_copy(update={"lease_id": retry_lease}),
+            "lease": f.claim.lease.model_copy(update={"id": retry_lease}),
+        }
+    )
+    assert f.service().prepare(f.request, f.worktree.path) is not None
+    (active,) = f.store.admissions_for_task(f.task.id)
+    assert active.new_request.run_id == "run_v2_coder_retry"
+    assert FileContinuationStore(f.store_root, task_id=f.task.id).admissions_for_task(
+        f.task.id
+    ) == (active,)
+
+
+def test_started_admission_cannot_be_retired(v2_fixture: V2Fixture) -> None:
+    f = v2_fixture
+    _, _, admission = _two_rounds(f)
+    with pytest.raises(ContinuationRejected, match="started"):
+        f.store.put_admission_retirement(_retirement(f, admission))
+    assert f.store.admissions_for_task(f.task.id) == (admission,)

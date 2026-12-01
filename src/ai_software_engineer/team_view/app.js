@@ -1639,6 +1639,7 @@ const engineeringResolutionLabels = {
   RETRY_REJECTED_WORKSPACE_ADMISSION: "修复工作区准入后继续原开发",
   SCHEDULE_RECOVERY_INPUT: "批准完整补丁分轮输入并继续原开发",
   APPROVE_CODER_SCOPE: "批准 Coder 申请的文件写入范围并继续原开发",
+  RETRY_UNINVOKED_CODER: "重新领取未启动的开发（同一执行轮次）",
 };
 const engineeringAuthorizationLabels = {
   engineering_operator_decision: "工程负责人明确决定",

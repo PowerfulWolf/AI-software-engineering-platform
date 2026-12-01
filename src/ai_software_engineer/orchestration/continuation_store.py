@@ -18,6 +18,7 @@ from ai_software_engineer.domain.identity import RunId
 from ai_software_engineer.domain.task import TaskId
 from ai_software_engineer.orchestration.continuation_models import (
     ContinuationAdmission,
+    ContinuationAdmissionRetirement,
     ContinuationConflict,
     ContinuationRecordMissing,
     ContinuationRejected,
@@ -38,6 +39,7 @@ MAX_CONTINUATION_RECORD_BYTES = 24_000_000
 type _Record = (
     ExecutionInterruptionReceipt
     | ContinuationAdmission
+    | ContinuationAdmissionRetirement
     | ExecutionCaptureStart
     | ExecutionCaptureStop
     | NativeExecutionObservation
@@ -348,8 +350,63 @@ class FileContinuationStore:
         self._validate_admission(record)
         return record
 
+    def active_admission_for_run(self, run_id: str) -> ContinuationAdmission | None:
+        record = self.admission_for_run(run_id)
+        if record is not None and any(
+            item.retired_run_id == record.new_request.run_id
+            for item in self.admission_retirements()
+        ):
+            return None
+        return record
+
+    def put_admission_retirement(
+        self, record: ContinuationAdmissionRetirement
+    ) -> ContinuationAdmissionRetirement:
+        """Retire an admission only while its Run provably never started."""
+        record.validate_integrity()
+        self._require_task(record.task_id)
+        admission = self.admission_for_run(record.retired_run_id)
+        if (
+            admission is None
+            or admission.schema_version != "v2"
+            or admission.admission_sha256 != record.admission_sha256
+            or admission.interrupted_run_id != record.interrupted_run_id
+            or admission.next_work_item_id != record.retired_work_item_id
+        ):
+            raise ContinuationRejected("retirement does not bind the exact one-use admission")
+        for read in (self.capture_start, self.get_receipt):
+            try:
+                read(record.retired_run_id)
+            except ContinuationRecordMissing:
+                continue
+            raise ContinuationRejected("admitted replacement Run has started; it cannot be retired")
+        return self._put(
+            f"retired-admission-{self._checked_run(record.retired_run_id)}.json",
+            record,
+            ContinuationAdmissionRetirement,
+        )
+
+    def admission_retirements(self) -> tuple[ContinuationAdmissionRetirement, ...]:
+        with self._directory() as directory:
+            names = tuple(
+                sorted(name for name in os.listdir(directory) if name.startswith("retired-"))
+            )
+        records = []
+        for name in names:
+            if not name.startswith("retired-admission-") or not name.endswith(".json"):
+                raise ContinuationRejected("unknown continuation record filename")
+            run_id = self._checked_run(name[len("retired-admission-") : -5])
+            record = self._get(name, ContinuationAdmissionRetirement)
+            if record.retired_run_id != run_id:
+                raise ContinuationRejected("admission retirement filename does not match its Run")
+            self._require_task(record.task_id)
+            records.append(record)
+        return tuple(records)
+
     def admissions_for_task(self, task_id: str) -> tuple[ContinuationAdmission, ...]:
+        """Active one-use admissions; a proven never-started one is retired."""
         self._require_task(task_id)
+        retired = {record.retired_run_id: record for record in self.admission_retirements()}
         records = []
         for name in self._record_names("admission"):
             record = self._get(name, ContinuationAdmission)
@@ -361,7 +418,17 @@ class FileContinuationStore:
             )
             if name != expected:
                 raise ContinuationRejected("admission filename does not match its version and Run")
+            retirement = retired.pop(record.new_request.run_id, None)
+            if retirement is not None:
+                if (
+                    retirement.admission_sha256 != record.admission_sha256
+                    or retirement.interrupted_run_id != record.interrupted_run_id
+                ):
+                    raise ContinuationRejected("admission retirement changed its admission")
+                continue
             records.append(record)
+        if retired:
+            raise ContinuationRejected("admission retirement has no admission")
         if (
             len({record.schema_version for record in records}) > 1
             or len({record.new_request.run_id for record in records}) != len(records)
@@ -502,7 +569,10 @@ class FileContinuationStore:
                     before.st_mtime_ns,
                     before.st_ctime_ns,
                 )
-                cached = _RECORD_CACHE.get(cache_key)
+                # Only the large, hot receipt/admission reads are reused; every other
+                # record (e.g. a capture stop re-read by recovery) is read fresh.
+                cacheable = model in (ExecutionInterruptionReceipt, ContinuationAdmission)
+                cached = _RECORD_CACHE.get(cache_key) if cacheable else None
                 if cached is not None:
                     named = os.stat(name, dir_fd=directory, follow_symlinks=False)
                     if _identity(named) == _identity(before):
@@ -527,7 +597,8 @@ class FileContinuationStore:
                     raise ContinuationRejected("continuation envelope integrity mismatch")
                 record = model.model_validate(decoded["record"])
                 record.validate_integrity()
-                _RECORD_CACHE.put(cache_key, record, before.st_size)
+                if cacheable:
+                    _RECORD_CACHE.put(cache_key, record, before.st_size)
                 return cast(R, record)
             except (OSError, ValueError) as error:
                 raise ContinuationRejected("cannot decode trusted continuation record") from error

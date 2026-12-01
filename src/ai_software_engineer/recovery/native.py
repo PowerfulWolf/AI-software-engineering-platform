@@ -39,6 +39,8 @@ from ai_software_engineer.domain.identity import ContextId, RunId
 from ai_software_engineer.domain.project_delivery import validate_stage_chain
 from ai_software_engineer.domain.task import task_matches_dispatch
 from ai_software_engineer.git import GitWorktreeManager, WorktreeSpec
+from ai_software_engineer.git.policy import delivery_write_paths
+from ai_software_engineer.manager.coder_scope_grants import effective_coder_allowed_paths
 from ai_software_engineer.manager.context_capacity import ContextCapacityReceipt
 from ai_software_engineer.manager.delivery import _delivery_id
 from ai_software_engineer.manager.delivery_checkpoint import (
@@ -398,7 +400,8 @@ class NativeRecoverySourceReader:
             permissions.can_merge
             or permissions.can_change_state
             or task.constraints is None
-            or permissions.write_paths != task.constraints.allowed_paths
+            or permissions.write_paths
+            != delivery_write_paths(effective_coder_allowed_paths(root / "state", task))
         ):
             raise ValueError("Coder permissions differ from dispatch")
         baseline = require_terminal_baseline_context(
