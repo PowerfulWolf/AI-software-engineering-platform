@@ -143,11 +143,28 @@ def test_never_started_admission_is_retired_and_the_draft_readmitted_once(
     )
     f.claim = f.claim.model_copy(
         update={
-            "work_item": f.claim.work_item.model_copy(update={"id": "work_native_2_retry"}),
+            # The replacement descends from the retired never-started item.
+            "work_item": f.claim.work_item.model_copy(
+                update={
+                    "id": "work_native_2_retry",
+                    "parent_work_item_id": admission.next_work_item_id,
+                }
+            ),
             "assignment": f.claim.assignment.model_copy(update={"lease_id": retry_lease}),
             "lease": f.claim.lease.model_copy(update={"id": retry_lease}),
         }
     )
+    unrelated = f.claim
+    f.claim = unrelated.model_copy(
+        update={
+            "work_item": unrelated.work_item.model_copy(
+                update={"parent_work_item_id": "work_native_unrelated"}
+            )
+        }
+    )
+    with pytest.raises(ContinuationRejected):
+        f.service().prepare(f.request, f.worktree.path)
+    f.claim = unrelated
     assert f.service().prepare(f.request, f.worktree.path) is not None
     (active,) = f.store.admissions_for_task(f.task.id)
     assert active.new_request.run_id == "run_v2_coder_retry"

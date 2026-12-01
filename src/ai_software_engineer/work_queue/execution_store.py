@@ -2329,9 +2329,10 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
     ) -> tuple[QueuedWorkItem, QueuedWorkItem]:
         """Re-claim a Coder whose started invocation provably never reached its model.
 
-        Same attempt, checkpoint and parent: nothing ran, so no allowance is spent
-        and the interrupted draft keeps its exact predecessor. A new identity gives
-        the replacement its own claim, lease and invocation records.
+        Same attempt and checkpoint: nothing ran, so no allowance is spent. The
+        replacement is a child of the never-started item (a new queue identity with
+        its own claim, lease and invocation records); the continuation layer pairs
+        it with the interrupted draft only through the sealed admission retirement.
         """
         evidence = resolution.uninvoked_coder
         if (
@@ -2382,6 +2383,9 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
                 "wait_reason": None,
                 "wait_disposition": None,
                 "available_at": None,
+                # A child of the never-started item keeps the queue Run identity
+                # unique; continuation accepts it only through the sealed retirement.
+                "parent_work_item_id": current.id,
                 "dispatch_sequence": 0,
                 "created_at": now,
                 "updated_at": now,

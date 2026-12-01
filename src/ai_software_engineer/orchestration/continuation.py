@@ -168,6 +168,19 @@ class NativeCoderContinuation:
     def prepare(self, request: AgentRequest, root: Path) -> str | None:
         return self._prepare(request, root, publish=True)
 
+    def _replacement_parents(self, receipt: ExecutionInterruptionReceipt) -> frozenset[str]:
+        """The interrupted item, plus any never-started replacement retired for it."""
+        return frozenset(
+            (
+                receipt.original_work_item_id,
+                *(
+                    retirement.retired_work_item_id
+                    for retirement in self._store.admission_retirements()
+                    if retirement.interrupted_run_id == receipt.request.run_id
+                ),
+            )
+        )
+
     def preview(self, request: AgentRequest, root: Path) -> str | None:
         """Validate full frozen inputs without writing the one-use admission."""
         return self._prepare(request, root, publish=False)
@@ -205,7 +218,7 @@ class NativeCoderContinuation:
             or request.context_manifest_id == receipt.request.context_manifest_id
             or claim.lease.id == receipt.claim_lease_id
             or claim.work_item.id == receipt.original_work_item_id
-            or claim.work_item.parent_work_item_id != receipt.original_work_item_id
+            or claim.work_item.parent_work_item_id not in self._replacement_parents(receipt)
             or not same_continuation_inputs(request, receipt.request, cause=receipt.cause)
             or task.attempts != request.attempt
         ):
