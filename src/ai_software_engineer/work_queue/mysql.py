@@ -885,6 +885,7 @@ class MySqlPersistentWorkQueue:
         item: QueuedWorkItem,
         *,
         allow_rejected_static_qa_successor: bool = False,
+        allow_successor_of_parent: bool = False,
     ) -> QueuedWorkItem:
         typed = cast("pymysql.cursors.DictCursor", cursor)
         typed.execute(
@@ -902,8 +903,11 @@ class MySqlPersistentWorkQueue:
             (item.task_id, item.role.value, item.attempt, item.checkpoint_sequence),
         )
         same_run = tuple(str(row["id"]) for row in typed.fetchall())
+        # An exact engineering successor may share its Run identity only with the
+        # single parent item it replaces (the DB key also includes the parent).
         if same_run and (
-            not allow_rejected_static_qa_successor or same_run != (item.parent_work_item_id,)
+            not (allow_rejected_static_qa_successor or allow_successor_of_parent)
+            or same_run != (item.parent_work_item_id,)
         ):
             raise QueueConflict("WorkItem Run identity is already registered")
         try:

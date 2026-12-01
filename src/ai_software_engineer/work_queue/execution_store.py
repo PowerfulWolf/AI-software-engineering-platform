@@ -2402,7 +2402,7 @@ class MySqlRoleQueue(MySqlPersistentWorkQueue):
                 allocation_sha256=step.allocation_sha256,
             ),
         )
-        next_item = self._enqueue_locked(cursor, next_item)
+        next_item = self._enqueue_locked(cursor, next_item, allow_successor_of_parent=True)
         settled = current.model_copy(
             update={
                 "status": WorkItemStatus.CLOSED,

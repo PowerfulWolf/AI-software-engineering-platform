@@ -271,3 +271,28 @@ def test_two_dispatchers_cannot_claim_the_same_work_item(
 
     assert sum(result.status is DispatcherTickStatus.DISPATCHED for result in results) == 1
     assert len(mysql_queue.list_active_leases(now=NOW + timedelta(seconds=1))) == 1
+
+
+def test_same_run_identity_is_shared_only_with_the_explicit_successors_parent(
+    mysql_queue: MySqlPersistentWorkQueue,
+) -> None:
+    from contextlib import closing
+
+    from pymysql.cursors import DictCursor
+
+    from ai_software_engineer.store.mysql_repository import open_mysql_connection
+
+    original = queued_item()
+    mysql_queue.enqueue(original)
+    child = queued_item("successor", parent=original.id)
+    stranger = queued_item("stranger", parent="work_delivery_other_001")
+    with (
+        closing(open_mysql_connection(mysql_queue._dsn)) as connection,
+        connection.cursor(DictCursor) as cursor,
+    ):
+        with pytest.raises(QueueConflict, match="Run identity"):
+            mysql_queue._enqueue_locked(cursor, child)
+        with pytest.raises(QueueConflict, match="Run identity"):
+            mysql_queue._enqueue_locked(cursor, stranger, allow_successor_of_parent=True)
+        assert mysql_queue._enqueue_locked(cursor, child, allow_successor_of_parent=True) == child
+        connection.rollback()
